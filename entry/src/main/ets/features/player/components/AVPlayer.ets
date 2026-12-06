@@ -61,7 +61,7 @@ import {
 import { PlayerEnvironmentService } from '../PlayerEnvironmentService';
 import { ActionHub } from '../../../common/ActionHub';
 import { PlayerSession } from '../../../common/PlayerSession';
-import { SponsorBlockSkipper, SponsorSkipNotice } from '../../../common/experimental/SponsorBlockSkipper';
+import { PLAYER_HAS_STREAMS_KEY, PLAYER_REVIVE_REQUEST_KEY } from '../../../common/PlayerReviveSignal';import { SponsorBlockSkipper, SponsorSkipNotice } from '../../../common/experimental/SponsorBlockSkipper';
 import { SponsorSegment } from '../../../common/experimental/SponsorBlockClient';
 import { ExperimentalConfig } from '../../../common/experimental/ExperimentalConfig';
 import { PlayerPresentation } from '../../../common/PlayerPresentation';
@@ -712,6 +712,7 @@ export struct VideoPlayer {
     // Source submission is owned exclusively by PlayerSession.play() ->
     // controller.updateVideoSource(). This watcher only mirrors UI state.
     this.hasStreams = !!(this.curSource.streams && this.curSource.streams.length > 0);
+    this.publishHasStreams();
     this.playbackStarted = false;
     const nextVideoId = this.curSource.videoId || '';
     if (nextVideoId !== this.lastSourceVideoId) {
@@ -772,6 +773,7 @@ export struct VideoPlayer {
       this.hasStreams = pm ? (pm.categorizedStreams.audio.length + pm.categorizedStreams.video.length +
                               pm.categorizedStreams.dashManifest.length + pm.categorizedStreams.hlsManifest.length +
                               pm.categorizedStreams.progressive.length) > 0 : false;
+      this.publishHasStreams();
       this.syncPlaybackStateFromController();
       this.playbackStateListener(this.controller.getPlaybackState());
 
@@ -906,6 +908,7 @@ export struct VideoPlayer {
 
     // 初始化流状态
     this.hasStreams = !!(this.curSource.streams && this.curSource.streams.length > 0);
+    this.publishHasStreams();
 
     this.calculateSurfaceSize();
 
@@ -1796,10 +1799,23 @@ export struct VideoPlayer {
     }
   }
 
+  /** 把 UI 自己的「有没有可用流」镜像到 AppStorage，播放页看门狗据此识别灰态。 */
+  private publishHasStreams(): void {
+    AppStorage.setOrCreate(PLAYER_HAS_STREAMS_KEY, this.hasStreams);
+  }
+
   private togglePlayback() {
     this.registerControlActivity();
     if (!this.vm.isReady || !this.hasStreams) {
-      Logger.warn(TAG, `togglePlayback ignored: isReady=${this.vm.isReady}, hasStreams=${this.hasStreams}`);
+      // 灰态（管线未就绪 / 长时间后台后已死）：缓冲中不算，此时把点击当成
+      // 「重新进入播放」的请求交给播放页看门狗；其余情况维持原来的忽略。
+      if (!this.vm.isBuffering) {
+        Logger.warn(TAG, `togglePlayback: media not ready (isReady=${this.vm.isReady}, `
+          + `hasStreams=${this.hasStreams}) — requesting revive`);
+        AppStorage.setOrCreate(PLAYER_REVIVE_REQUEST_KEY, Date.now());
+      } else {
+        Logger.warn(TAG, `togglePlayback ignored: isReady=${this.vm.isReady}, hasStreams=${this.hasStreams}`);
+      }
       return;
     }
     if (this.vm.isPlaying) {
@@ -4617,8 +4633,9 @@ export struct VideoPlayer {
             strokeWidth: LengthMetrics.vp(2.5)
           })
           .opacity(this.vm.isReady && this.hasStreams ? 1 : 0.4)
-          // 缓冲中也要能暂停：缓冲是网络侧的问题，不该把用户的停止手段也锁掉。
-          .enabled(this.vm.isReady && this.hasStreams)
+          // 灰态也要能点：缓冲中仍可暂停；未就绪/已死时点一下 = 请求播放页
+          // 按「重新进入播放」完整重进（长时间锁屏 / 后台冻结后的手动兜底）。
+          .enabled(true)
         .onClick(() => this.togglePlayback())
 
       if (this.curSource.isLive) {

@@ -5,6 +5,11 @@ import { AuthAccountStatus, AuthStage } from 'youtube_core';
  * PipePipe-style SABR server backoff live countdown ("YouTube forces us to wait N seconds..."),
  * rendered directly below the loading spinner while mounted. Polls at 250ms ONLY while the
  * parent loading/buffering spinner is mounted, so steady-state playback pays zero timer cost.
+ *
+ * Reads ONLY the cooldown the server demanded: the session also applies a local
+ * anti-spin floor (up to 2s) while responses keep coming back empty, and
+ * claiming "YouTube forces us to wait" for our own pacing was both wrong and
+ * the source of a repeating banner during a stalled session.
  */
 @Component
 export struct SabrBackoffNotice {
@@ -30,7 +35,7 @@ export struct SabrBackoffNotice {
   }
 
   private syncRemaining(): void {
-    const ms = sabrSessionStore.getPlaybackBackoffRemainingMs(this.videoId);
+    const ms = sabrSessionStore.getPlaybackServerBackoffRemainingMs(this.videoId);
     const secs = ms > 0 ? Math.max(1, Math.ceil(ms / 1000)) : 0;
     if (secs !== this.remainingSeconds) {
       this.remainingSeconds = secs;

@@ -1,5 +1,5 @@
 import { AppLog } from './AppLog';
-import { AppDataEpoch } from './AppDataEpoch';
+import { PlaybackRestoreGuard } from './PlaybackRestoreGuard';import { AppDataEpoch } from './AppDataEpoch';
 import { AbilityConstant, common } from '@kit.AbilityKit';
 import { AvPlayerController, VideoData, PlayerState, StateChangeListener, LocalMediaProxy, SubtitleTrack } from 'mediaservice';
 import { VideoInfo, VideoItem } from 'youtube_core';
@@ -72,6 +72,8 @@ export class PlayerSession {
   private _activePlayPromise: Promise<VideoData | null> | null = null;
   private _activePlayVideoId: string = '';
   private _preparePromise: Promise<PreparedPlayback> | null = null;
+  /** beginPrepare 的 promise 是否还没 settle（settle 后 _preparePromise 仍保留用于去重）。 */
+  private _prepareInFlight: boolean = false;
   private _prepareVideoId: string = '';
   private _prepareSessionId: number = -1;
   private _prepareGeneration: number = -1;
@@ -268,13 +270,20 @@ export class PlayerSession {
     this._controller.setAudioDelayMs(delayMs);
   }
 
-  /** Retry the current video in-place while preserving this session's ID, queue, and config. */
-  retryCurrentVideo(video: VideoItem): void {
+  /**
+   * Retry the current video in-place while preserving this session's ID, queue, and config.
+   * resumeSec >= 0 时按该进度续播（用于长时间后台后「重新进入播放」的完整重进）。
+   */
+  retryCurrentVideo(video: VideoItem, resumeSec: number = -1, autoPlay: boolean = true): void {
     this.saveWatchHistory();
     this.stopWatchSaveTimer();
     this.resetSession(true, false, this._isPiPActive);
     this._playbackTornDown = false;
     this._forceRefreshNextPrepare = true;
+    if (resumeSec >= 0) {
+      this._pendingResumeSec = resumeSec;
+      this._pendingAutoPlay = autoPlay;
+    }
     if (video.localMediaPath) {
       this.beginLocalPrepare(video);
     } else {
@@ -421,7 +430,9 @@ export class PlayerSession {
    * 切集中状态机是 IDLE，但用户语义上"正在换片继续看"，应放行小窗。
    */
   get hasInFlightPlayback(): boolean {
-    return this._preparePromise !== null || this._activePlayPromise !== null;
+    // _preparePromise 在 settle 后仍保留（play() 去重用），拿它当「在飞」判据会让
+    // 第一次起播之后这个 getter 永远为 true —— 播放页的恢复看门狗会被永久堵死。
+    return this._prepareInFlight || this._activePlayPromise !== null;
   }
 
   get sleepTimerRemainingMinutes(): number {
@@ -623,6 +634,7 @@ export class PlayerSession {
     const videoId = (video.videoId || '').trim();
     if (!videoId) return;
     this._playbackTornDown = false;
+    PlaybackRestoreGuard.clearExplicitStop('begin-local-prepare');
     this._prepareVideoId = videoId;
     this._prepareSessionId = this._sessionId;
     this._prepareGeneration = this._playGeneration;
@@ -635,6 +647,7 @@ export class PlayerSession {
     if (!videoId) return;
     // 显式的播放准备意图解除「已拆除」标记（外部打开/重试/换片都经此武装）。
     this._playbackTornDown = false;
+    PlaybackRestoreGuard.clearExplicitStop('begin-prepare');
     const sessionId = this._sessionId;
     const generation = this._playGeneration;
     if (this._preparePromise
@@ -668,7 +681,7 @@ export class PlayerSession {
       // updateVideoSource retains its normal initialization/error path.
       logger.warn(`${TAG} [STARTUP] attempt=${attemptId} stage=engine_prepare_failed error=${e.message || e}`);
     });
-    this._preparePromise = Promise.all([
+    const prepared = Promise.all([
       this.consumePrefetchOrPlay(playService, videoId, attemptId),
       initTask,
       proxyTask
@@ -679,6 +692,20 @@ export class PlayerSession {
       attemptId: attemptId,
       startedAt: startedAt
     } as PreparedPlayback));
+    this._preparePromise = prepared;
+    this._prepareInFlight = true;
+    prepared.then((): void => {
+      this.markPrepareSettled(prepared);
+    }).catch((): void => {
+      this.markPrepareSettled(prepared);
+    });
+  }
+
+  /** prepare 结算后清「在飞」标志；被更新的 prepare 取代时保持不动。 */
+  private markPrepareSettled(promise: Promise<PreparedPlayback>): void {
+    if (this._preparePromise === promise) {
+      this._prepareInFlight = false;
+    }
   }
 
   /**
@@ -755,8 +782,7 @@ export class PlayerSession {
 
   private replayCurrentFromStart(): void {
     this._lastAutoAdvanceFromVideoId = '';
-    this._controller.syncSeek(0);
-    this._controller.syncPlay();
+    this._controller.replayFromStart();
   }
 
   private onPlaybackEnded = (): void => {
@@ -860,6 +886,7 @@ export class PlayerSession {
       // 绕过 play() 去重与 prefetch(可能同样过期),强制新鲜提取
       this._submittedVideoId = '';
       this._preparePromise = null;
+      this._prepareInFlight = false;
       this._forceRefreshNextPrepare = true;
       this._pendingResumeSec = resumePosSec;
       this._pendingAutoPlay = true;
@@ -1895,6 +1922,8 @@ export class PlayerSession {
       return;
     }
     logger.info(`${TAG} release() called`);
+    // 用户明确拆掉播放：系统备份里可能还留着更早的现场，必须落标记让恢复忽略它。
+    PlaybackRestoreGuard.markExplicitStop('release');
     SponsorBlockSkipper.getInstance().onPlaybackStopped();
     // 若画中画激活，先停止 PiP（释放播放器前关闭悬浮窗）
     if ((this._isPiPActive || (force && this._pipHandoffPending)) && this.onStopPiP) {
@@ -1930,6 +1959,7 @@ export class PlayerSession {
    */
   stopPlayback(): void {
     logger.info(`${TAG} stopPlayback() called`);
+    PlaybackRestoreGuard.markExplicitStop('stop-playback');
     this.release(true);
   }
 
@@ -1940,6 +1970,7 @@ export class PlayerSession {
       return;
     }
     logger.info(`${TAG} closeForNavigation() called`);
+    PlaybackRestoreGuard.markExplicitStop('close-for-navigation');
     SponsorBlockSkipper.getInstance().onPlaybackStopped();
     this.clearAudioOnlyMode();
     this.cancelSleepTimer();
@@ -1987,6 +2018,7 @@ export class PlayerSession {
     this._activePlayPromise = null;
     this._activePlayVideoId = '';
     this._preparePromise = null;
+    this._prepareInFlight = false;
     this._prepareVideoId = '';
     this._prepareSessionId = -1;
     this._prepareGeneration = -1;

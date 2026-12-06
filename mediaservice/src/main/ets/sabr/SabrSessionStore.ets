@@ -160,6 +160,11 @@ class SabrSessionStoreImpl {
    * Max remaining UMP server backoff (ms) across active playback leases
    * (excludes '|dl' offline downloads). Drives the PipePipe-style player
    * countdown ("YouTube forces us to wait N seconds...").
+   *
+   * Includes the session's local anti-spin floor, so it is the right input for
+   * pacing decisions (stall watchdog). For anything that must only reflect what
+   * YouTube actually demanded, use
+   * {@link getPlaybackServerBackoffRemainingMs}.
    */
   getPlaybackBackoffRemainingMs(videoId?: string): number {
     let maxMs = 0;
@@ -171,6 +176,28 @@ class SabrSessionStoreImpl {
         return;
       }
       const rem = lease.session.getBackoffRemainingMs();
+      if (rem > maxMs) {
+        maxMs = rem;
+      }
+    });
+    return maxMs;
+  }
+
+  /**
+   * Same as {@link getPlaybackBackoffRemainingMs} but restricted to cooldowns
+   * the SERVER demanded — the local anti-spin floor is excluded, so a caller
+   * never reports our own pacing as "YouTube forces us to wait".
+   */
+  getPlaybackServerBackoffRemainingMs(videoId?: string): number {
+    let maxMs = 0;
+    this.leases.forEach((lease: SabrLease, key: string) => {
+      if (key.endsWith('|dl')) {
+        return;
+      }
+      if (videoId && videoId.length > 0 && lease.info.videoId !== videoId) {
+        return;
+      }
+      const rem = lease.session.getServerBackoffRemainingMs();
       if (rem > maxMs) {
         maxMs = rem;
       }

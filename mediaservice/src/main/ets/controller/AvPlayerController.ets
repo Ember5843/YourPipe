@@ -18,7 +18,7 @@ import { ContextProvider } from '../common/ContextProvider';
 import { proxyTrafficMeter } from '../proxy/ProxyTrafficMeter';
 import { audio } from '@kit.AudioKit';
 import { PlayerStateRelay, ProgressSubscriber, PlaybackStateSubscriber } from '../state/PlayerStateRelay';
-import { normalizePlaybackTimeline } from '../state/PlaybackTimeline';
+import { sabrSessionStore } from '../sabr/SabrSessionStore';import { normalizePlaybackTimeline } from '../state/PlaybackTimeline';
 import { PlayerStateMachine, StateChangeListener } from '../state/PlayerStateMachine';
 import { PlayerState } from '../state/PlayerState';
 import { PlayerUiViewModel } from '../state/PlayerUiViewModel';
@@ -971,14 +971,35 @@ export class AvPlayerController {
     this.logDiagSnapshot('surface-bind');
   }
 
+  /**
+   * 从头重播当前媒体（单曲循环 / 列表单条循环 / 片尾按播放键）。
+   *
+   * 不复用 syncSeek(0) + syncPlay()：两者都受引擎 isReady 门控，EOF 后若原生状态丢失
+   * Prepared 就会被永久延后（keep-open 下没有新的就绪边沿），播放器卡在片尾；而且
+   * syncPlay 在 vm.isEnded 时还会再补一次 keyframe seek。这里只发一次精确 seek。
+   */
+  public replayFromStart(): void {
+    if (!this.isActive()) return;
+    this.transportIntentRevision++;
+    this.transportIntentPlaying = true;
+    this.clearFocusInterruptFlags('user_replay');
+    this.resetStallBaselineTo(0);
+    this.vm.isEnded = false;
+    // Activate the default MEDIA AudioSession before play so other media yields focus.
+    this.avSessionManager.activateForPlayback();
+    this.playbackEngine.replayFromStart();
+    this.logDiagSnapshot('replay-from-start');
+  }
+
   public syncPlay(): void {
     if (!this.isActive()) return;
     this.transportIntentRevision++;
     this.transportIntentPlaying = true;
     this.clearFocusInterruptFlags('user_play');
     if (this.vm.isEnded) {
-      this.playbackEngine.seek(0, true);
-      this.vm.isEnded = false;
+      // 片尾（keep-open 暂停态）按播放键 = 从头重播，走不受 isReady 门控的同一条路径。
+      this.replayFromStart();
+      return;
     }
     // Activate the default MEDIA AudioSession before play so other media yields focus.
     this.avSessionManager.activateForPlayback();
@@ -3098,6 +3119,22 @@ export class AvPlayerController {
     this.stallBaselineAtMs = Date.now();
   }
 
+  /**
+   * 服务端仍在强制冷却（UMP backoff）时，位置不动是「合法等待」而不是卡死。
+   * 此时注入 synthetic network 错误会触发整源重载，而重载会复用同一个 SABR lease
+   * （key 相同）→ 继承同一个 backoffUntilMs → 再等一遍，最后可能升级成用户可见失败。
+   * 这里只读剩余冷却时间，冷却语义完全不动（不缩短、不清除）。
+   */
+  private isUnderServerBackoff(): boolean {
+    try {
+      const videoId = this.curSource?.videoId || '';
+      return sabrSessionStore.getPlaybackBackoffRemainingMs(videoId.length > 0 ? videoId : undefined) > 0;
+    } catch (e) {
+      Logger.warn(TAG, `backoff probe failed: ${e}`);
+      return false;
+    }
+  }
+
   private stallWatchdogTick(): void {
     if (!this.isActive() || this.isRecovering) {
       this.resetStallBaseline();
@@ -3121,6 +3158,13 @@ export class AvPlayerController {
       }
       const startupElapsedMs = Date.now() - this.startupStallSinceMs;
       if (startupElapsedMs < AvPlayerController.STARTUP_STALL_DETECT_MS) {
+        return;
+      }
+      if (this.isUnderServerBackoff()) {
+        // 服务端冷却未结束：重开起播窗口，等冷却结束后再判卡死。
+        Logger.info(TAG, `stall watchdog: startup frozen at 0s but server backoff still active `
+          + `videoId=${this.curSource?.videoId || 'unknown'} — keep waiting (no recovery injection)`);
+        this.startupStallSinceMs = Date.now();
         return;
       }
       Logger.warn(TAG, `stall watchdog: startup frozen at 0s for `
@@ -3149,6 +3193,13 @@ export class AvPlayerController {
     // 任一方向超过阈值都重开窗口；只有位移 ≈ 0 才是真卡住。
     if (progressed >= AvPlayerController.STALL_MIN_PROGRESS_SEC
       || progressed <= -AvPlayerController.STALL_MIN_PROGRESS_SEC) {
+      this.resetStallBaseline();
+      return;
+    }
+    if (this.isUnderServerBackoff()) {
+      // 服务端冷却未结束：重开窗口继续等，避免「合法等待 → 整源重载 → 再等一遍」。
+      Logger.info(TAG, `stall watchdog: pos frozen at ${pos.toFixed(2)}s but server backoff still active `
+        + `videoId=${this.curSource?.videoId || 'unknown'} — keep waiting (no recovery injection)`);
       this.resetStallBaseline();
       return;
     }

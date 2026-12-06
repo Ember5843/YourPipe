@@ -576,7 +576,46 @@ store caches (`favorites`, `playlists`, `subscriptions`, `watchHistory`,
 - **Cross-device handoff**: `PlaybackContinuationService` is the only owner
   of want-param marshalling. Called by `EntryAbility.onContinue` /
   `handleContinuationWant`.
-- **Auth-aware surfaces**: home / account / feed code must go through
+- **Playback restore after a background reclaim** (`setRestoreEnabled(true)` +
+  `onSaveState` → `PlaybackContinuationService`): a payload is written
+  **only while playback is really active** (in-flight prepare/play,
+  `isPlaying`, `isBuffering`, LOADING/INITIALIZING) — a paused / stopped /
+  already-left session saves nothing, so a restore launch never drags the user
+  back to a video they put down. `PlaybackRestoreGuard` persists an
+  explicit-stop marker (`cfg_continuation_explicit_stop`) on `release` /
+  `stopPlayback` / `closeForNavigation` / **`EntryAbility.onDestroy`** and
+  clears it in `beginPrepare` / `beginLocalPrepare` (every real playback start
+  reaches `doPlay → beginPrepare`); a system backup outlives the stop (7-day
+  retention), so both `buildPayload` and `handleContinuationWant` honour the
+  marker. Two rules make that marker actually work: `handleContinuationWant`
+  must run **after** `PreferencesStore.init` (`getString` returns the fallback
+  while uninitialized, which would leave the guard silently inert on exactly
+  the restore launch), and `onDestroy` is the lifecycle callback that separates
+  a **user-initiated exit** (back-out, recents-card swipe, `terminateSelf` —
+  official 应用退出 doc: `onDestroy` fires) from a **system-forced termination**
+  (memory / power reclaim — `onDestroy` does not fire), so reclaim-restore
+  stays intact. Restore always re-enters the **full** play flow
+  (`openVideoDetail` → new session → fresh extraction; progress falls back to
+  watch history when the engine never became ready).
+  The **page stack** is a second restore path the marker must also veto:
+  `Index.dismissRestoredPlayerPage` (on `onPageShow`) removes system-restored
+  `PlayerPage` entries when the marker is set and nothing was opened in this
+  process (idle session, no `selectedVideo`).
+  `PlayerPage.scheduleStaleSessionRevive` runs the same full re-entry when a
+  long lock / background freeze left the pipeline dead but the session
+  unreleased (grey controls), bounded per session+video. Its dead predicate
+  (`isMediaDead`) mirrors the UI's own enablement (error / `PlayerState.ERROR`
+  / `!vm.isReady` / `playerHasStreams === false`, published by `AVPlayer`);
+  while a prepare/play is still in flight it does not judge death but schedules
+  a longer forced re-check (`STALE_SESSION_FORCED_DELAY_MS`), and a stuck
+  `isVideoChanging` is cleared before re-entering (the generation bump discards
+  the old prepare). `PlayerReviveSignal` owns the two AppStorage keys:
+  `playerReviveRequestAt` (written by `EntryAbility.onForeground` and by a tap
+  on the grey play button, which stays `.enabled(true)` as the manual fallback)
+  and `playerHasStreams`.
+  The startup proxy gate may no longer swallow the pending payload (`.catch` +
+  watchdog): an unavailable proxy fails requests fast via
+  `ProxyUnavailableError` and never goes direct.- **Auth-aware surfaces**: home / account / feed code must go through
   `AuthStateHelper` + youtube_core dual-rail session APIs — do not scrape
   cookies or Bearer tokens ad hoc. Credential modes and
   `useAuthForUserData` / `useAuthForPlayback` live in Options Data & Account.

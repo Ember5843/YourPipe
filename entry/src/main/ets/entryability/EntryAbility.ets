@@ -23,6 +23,8 @@ import { WatchHistoryStore } from '../common/WatchHistoryStore';
 import { PlayerPresentation } from '../common/PlayerPresentation';
 import { YouTubePlayService } from '../features/player/YouTubePlayService';
 import { SabrWebViewPoTokenProvider } from '../features/player/SabrWebViewPoTokenProvider';
+import { PlaybackRestoreGuard } from '../common/PlaybackRestoreGuard';
+import { PLAYER_REVIVE_REQUEST_KEY } from '../common/PlayerReviveSignal';
 import type { EngineConfig, PlaybackPreferencesSnapshot } from 'mediaservice';
 
 const logger = AppLog.getInstance('EntryAbility');
@@ -42,13 +44,16 @@ export default class EntryAbility extends UIAbility {
     } catch (err) {
       logger.warn(`setMissionContinueState(INACTIVE) on create failed: ${JSON.stringify(err)}`);
     }
-    this.handleContinuationWant(want, launchParam);
     try {
       let systemLanguage: string = i18n.System.getSystemLanguage();
       let systemRegion: string = i18n.System.getSystemRegion();
       logger.info(`System Language: ${systemLanguage}, Region: ${systemRegion}`);
 
       PreferencesStore.init(this.context);
+      // 续播恢复必须排在 PreferencesStore.init 之后：PlaybackRestoreGuard 读的是持久化的
+      // 「用户已显式停止」标记，而 getString 在未初始化时只会返回 fallback —— 守卫会静默失效，
+      // 系统沙箱里 7 天内残留的旧备份就会把用户已经放下的视频重新顶回播放页。
+      this.handleContinuationWant(want, launchParam);
       WatchHistoryStore.init(this.context.filesDir);
       AppState.init();
       AiListStore.getInstance().init(this.context);
@@ -266,6 +271,11 @@ export default class EntryAbility extends UIAbility {
 
   onDestroy(): void {
     NetworkHandoverService.stop();
+    // 用户主动退出（返回键退出 / 多任务上滑清卡片 / terminateSelf）会走 onDestroy，
+    // 系统因资源回收强制终止进程不会（官方「应用退出」文档）。所以这里落显式停止标记：
+    // 主动退出后再打开不应跳回之前的视频（系统沙箱里的旧备份保留 7 天且无法事后清除）。
+    // 「后台正在播被系统回收 → 播放器活过来」不经过 onDestroy，恢复能力不受影响。
+    PlaybackRestoreGuard.markExplicitStop('ability-destroy');
     PlayerSession.getInstance().controller.releaseVideo(0);
     logger.info('Ability onDestroy');
   }
@@ -311,6 +321,8 @@ export default class EntryAbility extends UIAbility {
     logger.info('Ability onForeground');
     // PAGE + force video ON (also restores after share/cast sheets).
     PlayerPresentation.onAbilityForeground();
+    // 回到前台时让播放页复核一次：长时间锁屏 / 后台冻结后媒体管线可能已死（灰按钮）。
+    AppStorage.setOrCreate(PLAYER_REVIVE_REQUEST_KEY, Date.now());
   }
 
   onBackground(): void {
@@ -337,6 +349,10 @@ export default class EntryAbility extends UIAbility {
     const isContinuation = launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION;
     const hasSavedPayload = !!(want?.parameters && typeof want.parameters[PlaybackContinuationService.WANT_PAYLOAD_KEY] === 'string');
     if (!isContinuation && !hasSavedPayload) {
+      return;
+    }
+    if (PlaybackRestoreGuard.isExplicitlyStopped()) {
+      logger.info('Restore/continuation launch ignored: user explicitly stopped playback');
       return;
     }
     const payload = PlaybackContinuationService.extractFromWantParameters(want.parameters);

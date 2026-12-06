@@ -1,5 +1,8 @@
 import { VideoItem } from 'youtube_core';
+import { PlayerState } from 'mediaservice';
 import { PlayerSession } from '../../common/PlayerSession';
+import { WatchHistoryStore } from '../../common/WatchHistoryStore';
+import { PlaybackRestoreGuard } from '../../common/PlaybackRestoreGuard';
 import {
   PlayQueueManager,
   QueueSourceType
@@ -82,9 +85,17 @@ export class PlaybackContinuationService {
       return null;
     }
 
+    if (PlaybackRestoreGuard.isExplicitlyStopped()) {
+      logger.info('build skipped reason=user-explicit-stop');
+      return null;
+    }
+
     const controller = session.controller;
-    if (!controller.vm.isReady || controller.vm.errorMsg) {
-      logger.debug(`build skipped reason=player-not-ready ready=${controller.vm.isReady}`);
+    // 只在「确实在播 / 正在起播」时保存现场：暂停、已停、已离开播放页都不留恢复记录，
+    // 否则下次恢复启动会把用户已经放下的视频重新顶回播放页。
+    // 被回收时若正在缓冲 / 加载 / 报错也必须保存（播放器要能活过来），因此不再要求 isReady。
+    if (!PlaybackContinuationService.isPlaybackActive(session)) {
+      logger.info(`build skipped reason=playback-not-active state=${session.playerState} ready=${controller.vm.isReady}`);
       return null;
     }
 
@@ -97,6 +108,11 @@ export class PlaybackContinuationService {
       sourceId: queueSnapshot.sourceId,
       sourceName: queueSnapshot.sourceName
     };
+    // 被回收时引擎可能还没就绪（currentTime=0）：回落到观看历史进度，避免恢复后从头开始。
+    const liveSec = sanitizeNumber(controller.vm.currentTime);
+    const progressSec = liveSec > 0
+      ? liveSec
+      : sanitizeNumber(WatchHistoryStore.getProgress(currentVideo.videoId));
     const payload: PlaybackContinuationPayload = {
       schemaVersion: SCHEMA_VERSION,
       video: video,
@@ -105,12 +121,25 @@ export class PlaybackContinuationService {
       author: video.author,
       thumbnailUrl: video.thumbnailUrl,
       durationSec: sanitizeNumber(controller.vm.durationTime),
-      progressSec: sanitizeNumber(controller.vm.currentTime),
+      progressSec: progressSec,
       wasPlaying: forcePaused ? false : controller.vm.isPlaying,
       queue: queue
     };
     logger.info(`payload built videoId=${video.videoId} queueItems=${queue.items.length} progressSec=${payload.progressSec} wasPlaying=${payload.wasPlaying}`);
     return payload;
+  }
+
+  /** 播放是否处于「用户还在播 / 正在起播」——决定被系统回收时要不要留下恢复现场。 */
+  private static isPlaybackActive(session: PlayerSession): boolean {
+    if (session.hasInFlightPlayback) {
+      return true;
+    }
+    const vm = session.controller.vm;
+    if (vm.isPlaying || vm.isBuffering) {
+      return true;
+    }
+    const state = session.playerState;
+    return state === PlayerState.LOADING || state === PlayerState.INITIALIZING;
   }
 
   static writeWantParam(wantParam: Record<string, Object>, forcePaused: boolean = false): boolean {

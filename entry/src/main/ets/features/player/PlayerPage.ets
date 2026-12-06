@@ -28,6 +28,7 @@ import { HttpDownloader, VideoItem, AuthAccountStatus } from 'youtube_core';
 import { ActionHub, ActionHubEvent } from '../../common/ActionHub';
 import { AvPlayerController, PlayerUiViewModel } from 'mediaservice';
 import { PlayerSession } from '../../common/PlayerSession';
+import { PLAYER_HAS_STREAMS_KEY } from '../../common/PlayerReviveSignal';
 import { PlayerInfoPanel } from './components/PlayerInfoPanel';
 import { PiPManager } from './pip/PiPManager';
 import { PlaybackConfig } from '../../common/PlaybackConfig';
@@ -44,6 +45,13 @@ const logger = AppLog.getInstance('PlayerPage');
 
 const TAG: string = '[PlayerLog][VideoPlayerPage]';
 
+/** 长时间后台 / 锁屏回来后，媒体管线已死时延后多久复核并重进（毫秒）。 */
+const STALE_SESSION_REVIVE_DELAY_MS: number = 6000;
+/** 同一会话 + 同一视频最多重进几次，防止在真故障上无限重试。 */
+const MAX_STALE_SESSION_REVIVES: number = 2;
+/** 起播链路还在飞时不能立刻判死（提取可能只是慢）：排一次更长的强制复核，到点仍灰就重进。 */
+const STALE_SESSION_FORCED_DELAY_MS: number = 30000;
+
 @Component
 export struct VideoPlayerPage {
   @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
@@ -52,6 +60,8 @@ export struct VideoPlayerPage {
   @StorageProp('playerOpenSeq') @Watch('onOpenRequested') openSeq: number = 0;
   // statusBarHeight 由 WindowUtil 在 avoidAreaChange 时实时更新（TYPE_SYSTEM / TYPE_CUTOUT max）
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
+  /** 复活请求时间戳：EntryAbility.onForeground（锁屏/后台回来）与灰态播放键写入；@Watch 只吃字面量键。 */
+  @StorageProp('playerReviveRequestAt') @Watch('onReviveRequested') reviveRequestedAt: number = 0;
   // Index Provide 的 safeAreaTop 作为兜底，避免 Storage 尚未写入时 inset 为 0
   @Consume('safeAreaTop') safeAreaTop: number = 0;
   // 三种布局状态（全部由下方方法声明式派生，输入：@Env 窗口尺寸/二维断点 + 视频比例）：
@@ -126,6 +136,12 @@ export struct VideoPlayerPage {
   private windowUtil: WindowUtil = WindowUtil.getInstance();
   /** 页面已销毁（aboutToDisappear 后置位）：销毁后到达的延迟重放一律丢弃。 */
   private pageDestroyed: boolean = false;
+  /** 隐藏前是否在播（管线死后 vm.isPlaying 会变 false，必须提前记下来）。 */
+  private wasPlayingBeforeHide: boolean = false;
+  /** 陈旧会话重进看门狗：序号（取消用）+ 计数（预算用）+ 当前 key。 */
+  private staleReviveSeq: number = 0;
+  private staleReviveAttempts: number = 0;
+  private staleReviveKey: string = '';
   /** Independent playback session ID bound to this PlayerPage instance. */
   private boundSessionId: number = 0;
   private handleExitFullscreen: () => void = () => {
@@ -704,6 +720,8 @@ export struct VideoPlayerPage {
 
   onPageHide(): void {
     this.isPageShow = false;
+    this.wasPlayingBeforeHide = this.vm.isPlaying || this.vm.isBuffering;
+    this.staleReviveSeq++;
     // onPageHide also fires when the ability goes to background. Do not disable
     // auto-start here or the Home gesture races against its own PiP request.
     // aboutToDisappear handles real navigation away from the player page.
@@ -729,11 +747,108 @@ export struct VideoPlayerPage {
     if ((session.isReleased || session.playerState === PlayerState.IDLE) && this.video) {
       this.isLoading = true;
       logger.info(`${TAG} Media session is closed while hidden, reloading video`);
-      this.onVideoChange();
+      this.onVideoChange().catch((e: Error) => {
+        logger.error(`${TAG} hidden-session reload failed: ${e.message || e}`);
+        this.isLoading = false;
+      });
+      return;
     }
+    this.scheduleStaleSessionRevive('page-show');
   }
 
-  private onAudioOnlyModeChange(): void {
+  /**
+   * 长时间锁屏 / 后台冻结之后，媒体管线可能已经死掉（引擎 isReady 丢失、报错，或 UI 判据里的
+   * hasStreams 掉了），但会话并没有被释放 —— 播放页控制条会一直停在「点不动的灰按钮」。
+   * 这里延后复核一次：仍没活过来就按「重新点一次这个视频」的完整流程重进（新鲜提取 + 重新加载，
+   * 保留队列与进度），而不是原地等一个不会再来的就绪边沿。
+   *
+   * allowInFlight=false 时若起播链路还在飞，不会立刻判死，而是排一次更长的强制复核；
+   * 到点仍灰就重进 —— resetSession 会 bump 代际，旧的 prepare 结果被丢弃。
+   */
+  private scheduleStaleSessionRevive(reason: string, delayMs: number = STALE_SESSION_REVIVE_DELAY_MS,
+    allowInFlight: boolean = false): void {
+    if (!this.video || this.pageDestroyed) {
+      return;
+    }
+    const session = PlayerSession.getInstance();
+    if (!allowInFlight && (session.hasInFlightPlayback || this.isVideoChanging)) {
+      this.scheduleStaleSessionRevive(reason, STALE_SESSION_FORCED_DELAY_MS, true);
+      return;
+    }
+    if (!this.isMediaDead(session)) {
+      return;
+    }
+    const sessionId = session.sessionId;
+    const videoId = this.video.videoId;
+    const attemptKey = `${sessionId}:${videoId}`;
+    if (this.staleReviveKey !== attemptKey) {
+      this.staleReviveKey = attemptKey;
+      this.staleReviveAttempts = 0;
+    }
+    if (this.staleReviveAttempts >= MAX_STALE_SESSION_REVIVES) {
+      return;
+    }
+    const seq = ++this.staleReviveSeq;
+    setTimeout(() => {
+      if (this.pageDestroyed || seq !== this.staleReviveSeq || !this.isPageShow) {
+        return;
+      }
+      const live = PlayerSession.getInstance();
+      if (live.sessionId !== sessionId || (this.video?.videoId || '') !== videoId) {
+        return;
+      }
+      if (live.shouldRetainMediaOnPageDisappear()) {
+        return;
+      }
+      if (!allowInFlight && (live.hasInFlightPlayback || this.isVideoChanging)) {
+        return;
+      }
+      if (!this.isMediaDead(live)) {
+        logger.info(`${TAG} stale-session revive skipped: playback alive again`);
+        return;
+      }
+      const target = this.video;
+      if (!target) {
+        return;
+      }
+      this.staleReviveAttempts++;
+      // 卡住的换片标记会把重进门控掉：显式清掉，resetSession 会 bump 代际丢弃旧的 prepare 结果。
+      this.isVideoChanging = false;
+      const resumeSec = this.vm.currentTime > 0 ? this.vm.currentTime : -1;
+      const autoPlay = this.wasPlayingBeforeHide || this.vm.isPlaying || this.vm.isBuffering;
+      logger.warn(`${TAG} stale-session revive #${this.staleReviveAttempts}/${MAX_STALE_SESSION_REVIVES} `
+        + `reason=${reason} video=${videoId} state=${live.playerState} ready=${this.vm.isReady} `
+        + `error=${this.vm.errorMsg || '-'} resume=${resumeSec.toFixed(1)}s autoPlay=${autoPlay}`);
+      this.isLoading = true;
+      live.retryCurrentVideo(target, resumeSec, autoPlay);
+      this.onVideoChange().catch((e: Error) => {
+        logger.error(`${TAG} stale-session revive onVideoChange failed: ${e.message || e}`);
+        this.isLoading = false;
+      });
+    }, delayMs);
+  }
+
+  /** 与播放键 / 进度条的可用性判据保持一致：报错、状态机 ERROR、未就绪，或 UI 侧已经没有流。 */
+  private isMediaDead(session: PlayerSession): boolean {
+    if (this.vm.errorMsg.length > 0 || session.playerState === PlayerState.ERROR) {
+      return true;
+    }
+    if (!this.vm.isReady) {
+      return true;
+    }
+    // 只有显式 false 才算缺流；undefined（AVPlayer 尚未发布）视为未知，不判死。
+    return AppStorage.get<boolean>(PLAYER_HAS_STREAMS_KEY) === false;
+  }
+
+  /**
+   * 复活请求（回到前台 / 用户点了灰态播放键）：已经死了就立刻重进；链路还在飞就给一次
+   * 更长的强制复核，不打断正常的慢提取。
+   */
+  private onReviveRequested(): void {
+    const session = PlayerSession.getInstance();
+    const inFlight = session.hasInFlightPlayback || this.isVideoChanging;
+    this.scheduleStaleSessionRevive('revive-request', inFlight ? STALE_SESSION_FORCED_DELAY_MS : 0, !inFlight);
+  }  private onAudioOnlyModeChange(): void {
     this.syncPiPAutoStart();
   }
 

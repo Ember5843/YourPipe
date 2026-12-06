@@ -109,6 +109,15 @@ const DNS_RETRY_DELAY_MS = 500;
  */
 const MAX_CONTINUOUS_BACKOFF_MS = 30000;
 const MAX_CONTINUOUS_NO_PROGRESS_MS = 30000;
+/**
+ * Consecutive no-media pump responses tolerated before the pump gives up with a
+ * retryable kind='no_media'. Deliberately generous (startup legitimately needs a
+ * few empty rounds while a PoToken is minted) but finite, and — unlike
+ * {@link YoutubeSabrSession.consecutiveNoMedia} — never cleared by demand
+ * repositioning / hole / policy recovery, so a server that keeps answering
+ * empty can no longer be retried forever.
+ */
+const MAX_EMPTY_PUMP_STREAK = 8;
 
 /**
  * Stateful SABR media session (PipePipe YoutubeSabrSession subset for VOD).
@@ -159,6 +168,14 @@ export class YoutubeSabrSession {
   /** Resolves the interruptible server-backoff sleep early on close(). */
   private backoffWaker?: () => void;
   private consecutiveNoMedia: number = 0;
+  /**
+   * Consecutive no-media pump responses, cleared ONLY by a response that
+   * actually carried media. Demand repositioning / hole / policy recovery
+   * reset {@link consecutiveNoMedia} (they are legitimate retries), which used
+   * to let a server answering empty forever park the pump on the local 2s
+   * anti-spin floor indefinitely.
+   */
+  private emptyPumpStreak: number = 0;
   private consecutiveIntegrityFailures: number = 0;
   /** ROTATE_IDENTITY attempts (session-scoped, survives an epoch reset). */
   private attestationRotations: number = 0;
@@ -301,6 +318,15 @@ export class YoutubeSabrSession {
   /** Remaining server backoff ms (0 if clear). */
   getBackoffRemainingMs(): number {
     return Math.max(0, this.epoch.backoffUntilMs - Date.now());
+  }
+
+  /**
+   * Remaining cooldown the SERVER actually demanded (0 if clear). Excludes the
+   * local anti-spin floor, so callers can tell "YouTube told us to wait" from
+   * "we are slowing ourselves down".
+   */
+  getServerBackoffRemainingMs(): number {
+    return Math.max(0, this.epoch.serverBackoffUntilMs - Date.now());
   }
 
   isInBackoff(): boolean {
@@ -882,6 +908,7 @@ export class YoutubeSabrSession {
         this.epoch.reloads = 0;
       }
       this.consecutiveNoMedia = 0;
+      this.emptyPumpStreak = 0;
       this.consecutiveAttestationPending = 0;
       this.continuousBackoffMs = 0;
       this.continuousNoProgressMs = 0;
@@ -890,6 +917,14 @@ export class YoutubeSabrSession {
       }
     } else {
       this.consecutiveNoMedia++;
+      this.emptyPumpStreak++;
+      if (this.emptyPumpStreak > MAX_EMPTY_PUMP_STREAK) {
+        // Retryable (kind='no_media'): the caller rebuilds / retries instead of
+        // the pump parking on the local anti-spin floor forever.
+        throw new SabrProtocolException(
+          `SABR pump returned ${this.emptyPumpStreak} consecutive empty responses`,
+          'no_media');
+      }
       // 无进展预算：锁内运行时间（不含等待本地锁）累计，超过上限即失败。
       this.continuousNoProgressMs += Math.max(0, Date.now() - lockedStartMs);
       if (this.continuousNoProgressMs > MAX_CONTINUOUS_NO_PROGRESS_MS) {
@@ -902,7 +937,7 @@ export class YoutubeSabrSession {
           const applied = await this.applyPoTokenForProtectedResponse();
           if (applied) {
             this.consecutiveNoMedia = 0;
-            this.epoch.backoffUntilMs = 0;
+            this.epoch.clearBackoff();
             this.continuousBackoffMs = 0;
             this.continuousNoProgressMs = 0;
             logger.info('[SABR] empty response: PoToken applied, retrying without backoff');
@@ -1105,14 +1140,24 @@ export class YoutubeSabrSession {
   /**
    * PipePipe updateBackoff: the server backoff applies to every response and
    * overwrites the deadline (cleared when absent); above the limit is fatal.
+   * Only this path moves {@link SabrServerEpoch.serverBackoffUntilMs} — the
+   * local anti-spin floor in {@link scheduleBackoff} must not be reported as a
+   * server demand.
    */
   private applyServerBackoff(backoffTimeMs: number): void {
     if (backoffTimeMs > MAX_BACKOFF_MS) {
       throw new SabrProtocolException(`SABR backoff exceeds limit: ${backoffTimeMs}ms`);
     }
-    this.epoch.backoffUntilMs = backoffTimeMs > 0 ? Date.now() + backoffTimeMs : 0;
+    const until = backoffTimeMs > 0 ? Date.now() + backoffTimeMs : 0;
+    this.epoch.serverBackoffUntilMs = until;
+    this.epoch.backoffUntilMs = until;
   }
 
+  /**
+   * Local pacing only: the server's own value when it sent one, otherwise an
+   * anti-spin floor while responses keep coming back empty. Never touches
+   * {@link SabrServerEpoch.serverBackoffUntilMs}.
+   */
   private scheduleBackoff(serverMs: number): void {
     let ms = serverMs > 0 ? serverMs : 0;
     if (ms <= 0 && this.consecutiveNoMedia > 0) {
@@ -1126,7 +1171,7 @@ export class YoutubeSabrSession {
     const until = Date.now() + capped;
     if (until > this.epoch.backoffUntilMs) {
       this.epoch.backoffUntilMs = until;
-      logger.info(`[SABR] schedule backoff ${capped}ms (until=${this.epoch.backoffUntilMs})`);
+      logger.info(`[SABR] schedule local backoff ${capped}ms (until=${this.epoch.backoffUntilMs})`);
     }
   }
 
@@ -1685,9 +1730,12 @@ export class YoutubeSabrSession {
     this.epoch.serverAbrStreamingUrl = newInfo.serverAbrStreamingUrl;
     this.epoch.requestNumber = 0;
     this.epoch.redirectCount = 0;
-    this.epoch.backoffUntilMs = 0;
+    this.epoch.clearBackoff();
     this.epoch.poTokenRefreshes = 0;
     this.consecutiveAttestationPending = 0;
+    // A fresh server session starts clean — do not inherit the previous
+    // epoch's empty-response streak.
+    this.emptyPumpStreak = 0;
     logger.info(`[SABR] rotate identity applied video=${videoId} visitorChanged=true `
       + `urlLen=${newInfo.serverAbrStreamingUrl.length}`);
     if (!(await this.maybeApplyPoToken(false))) {

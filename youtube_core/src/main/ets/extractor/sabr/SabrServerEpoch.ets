@@ -15,8 +15,14 @@ export class SabrServerEpoch {
   serverAbrStreamingUrl: string;
   requestNumber: number = 0;
   redirectCount: number = 0;
-  /** Server-requested cooldown (Date.now() deadline). Honored before every POST. */
+  /** Effective cooldown honored before every POST (server demand OR local anti-spin floor). */
   backoffUntilMs: number = 0;
+  /**
+   * Only what the server actually demanded. The local anti-spin floor also
+   * raises {@link backoffUntilMs}, but must never be reported as a server
+   * cooldown — the player UI claims "YouTube forces us to wait N seconds".
+   */
+  serverBackoffUntilMs: number = 0;
   poTokenRefreshes: number = 0;
   /** RELOAD_PLAYER attempts spent in this session (budget in the policy layer). */
   reloads: number = 0;
@@ -39,5 +45,11 @@ export class SabrServerEpoch {
     this.poToken = undefined;
     this.sabrContexts.clear();
     this.activeSabrContextTypes.clear();
+  }
+
+  /** Drop both cooldown deadlines (a fresh server session starts without one). */
+  clearBackoff(): void {
+    this.backoffUntilMs = 0;
+    this.serverBackoffUntilMs = 0;
   }
 }

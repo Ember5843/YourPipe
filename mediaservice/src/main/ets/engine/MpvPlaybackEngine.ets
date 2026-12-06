@@ -587,6 +587,32 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     this.seekInternal(targetMs, keyframe);
   }
 
+  /**
+   * 从头重播当前文件：直接下发原生 seek(0) + unpause，不经过 isReady 门控。
+   *
+   * EOF 后 mpv 停在 keep-open 暂停态（eof-reached=yes）。此时若引擎侧 isReady 为 false，
+   * seek()/play() 只会把意图记进 pendingSeekMs / playWhenReady 并等待新的就绪边沿——
+   * 而 keep-open 下不会再有 loadfile/FILE_LOADED，播放器就永久卡在片尾。原生 seek 会
+   * 清掉缓存的 eof-reached 与 End 位，随后 PLAYBACK_RESTART 重新置上 Prepared。
+   */
+  replayFromStart(): void {
+    if (this.isLive || this.destroyed) {
+      return;
+    }
+    const ctrl: MpvPlayerController | null = this.controller;
+    if (ctrl === null || this.sourceUrl.length === 0) {
+      return;
+    }
+    // 目标位置由原生 seek 直接执行，不再走 pendingSeekMs（否则恢复就绪时会重复 seek）。
+    this.pendingSeekMs = -1;
+    this.isSeeking = true;
+    this.isEnded = false;
+    this.playWhenReady = true;
+    ctrl.seek(0, false);
+    ctrl.play();
+    this.emitCurrentState();
+  }
+
   setPlaybackSpeed(speed: number): void {
     if (speed <= 0) return;
     this.playbackSpeed = speed;

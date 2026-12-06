@@ -847,7 +847,14 @@ void StartEventLoop(PlayerContext& ctx)
             } else if (event->event_id == MPV_EVENT_END_FILE && event->data) {
                 auto* end = static_cast<mpv_event_end_file*>(event->data);
                 if (end->reason == MPV_END_FILE_REASON_EOF) {
-                    SetMediaStatus(ctx, kStatusLoaded | kStatusBuffered | kStatusEnd, "end-file-eof");
+                    // keep-open=yes / keep-open-pause=yes: at EOF the file stays loaded,
+                    // paused on the last frame and fully seekable, so Prepared must stay
+                    // set — exactly like the observed-property path (which derives End from
+                    // eof-reached and keeps Loaded|Prepared). Dropping Prepared here made
+                    // the ArkTS engine report isReady=false, so the loop-one replay's
+                    // seek(0)+play() were deferred forever and the player froze at the end.
+                    SetMediaStatus(ctx, kStatusLoaded | kStatusPrepared | kStatusBuffered | kStatusEnd,
+                                   "end-file-eof");
                     ctx.state.store(kStateStopped);
                 } else if (end->reason == MPV_END_FILE_REASON_ERROR) {
                     SetMediaStatus(ctx, kStatusInvalid, "end-file-error");

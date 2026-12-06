@@ -240,7 +240,7 @@ non-product `youtube-dual` session, so it was dead traffic on the EDL path.
   network-handover path (`LocalMediaProxy.abortAllUpstreamFetches`, wired by
   entry `NetworkHandoverService`).
 - `SabrTrackBuffer.readSegment` has one overall wait budget
-  (`READ_SEGMENT_BUDGET_MS`, 45s) per call — the server-owned backoff deadline
+  (`READ_SEGMENT_BUDGET_MS`, 90s) per call — the server-owned backoff deadline
   is never cleared, only the wait is capped. Exhaustion throws
   `SabrReadTimeoutError`; `SabrDashProxy` answers MPV with 504 so it retries
   per its own reconnect policy.
@@ -253,6 +253,15 @@ non-product `youtube-dual` session, so it was dead traffic on the EDL path.
   the remaining deadline **inside** the serialized pump lock
   (`YoutubeSabrSession.ets`, capped by `MAX_BACKOFF_MS`), and local
   recovery/seek never clears the server deadline.
+- A waiting session blocks only its own lease: a different video / itag /
+  audio track gets a different lease key (own session, own epoch), offline
+  downloads use the `'|dl'` suffix, and `close()` wakes a parked backoff
+  sleep synchronously — teardown paths never await the parked pump.
+- The stall watchdog must not inject recovery while the server deadline is
+  still active (`AvPlayerController.isUnderServerBackoff` →
+  `sabrSessionStore.getPlaybackBackoffRemainingMs`, read-only): a reload
+  re-acquires the **same** lease key, inherits the same `backoffUntilMs` and
+  waits again, so the watchdog only re-opens its window until the cooldown ends.
 - Offline downloads acquire their lease with the `'|dl'` key suffix, so a
   download never shares a session (playhead, segment cache, forward-jump
   resets) with concurrent playback on the same video/formats; release/abort
@@ -311,7 +320,9 @@ non-seeking playback window stops advancing. Movement in **either** direction
 clears the window — a backward seek must never read as "frozen", and user
 seeks re-baseline the window at the seek target (`resetStallBaselineTo`) — and
 a same-session reload keeps the last positive `currentTime`/`durationTime` in
-the UI view-model so the progress bar does not jump during the recovery.
+the UI view-model so the progress bar does not jump during the recovery. While
+the SABR server backoff is still active the watchdog only re-baselines its
+window instead of injecting an error (see pacing rules above).
 
 **Live HLS** (demuxed or muxed YouTube master, `?mpd_version=7`): one master
 GET in `AvPlayerController.resolveLiveHlsStreams` picks the variant ≤ the

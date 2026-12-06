@@ -95,6 +95,7 @@ import {
   PlaybackContinuationRestoreRequest,
   PlaybackContinuationService
 } from '../features/player/PlaybackContinuationService';
+import { PlaybackRestoreGuard } from '../common/PlaybackRestoreGuard';
 
 const logger = AppLog.getInstance('Index');
 const DOWNLOAD_CONCURRENCY_VALUES: number[] = [1, 2, 3, 4];
@@ -537,6 +538,39 @@ struct Index {
     showUpdateAvailableDialog(this.getUIContext(), result);
   }
 
+  onPageShow(): void {
+    this.dismissRestoredPlayerPage();
+  }
+
+  /**
+   * 清理系统还原出来的残留播放页。
+   *
+   * setRestoreEnabled(true) 让系统连页面栈一起还原：保存时刻栈里的播放页会被带回来，
+   * 而我们自己的续播 payload 已经有「显式停止」守卫拦截，页面栈这一路没有 —— 结果就是
+   * 用户主动退出应用后再打开，仍然会跳回之前那个视频（而且是个点不动的空播放页）。
+   *
+   * 判据收紧到「本进程还没打开过任何视频 + 会话空闲」才弹，避免误踢用户正在看的页面：
+   * 在播放页按停止后 selectedVideo 仍在 AppStorage 里，不会命中。
+   */
+  private dismissRestoredPlayerPage(): void {
+    if (!PlaybackRestoreGuard.isExplicitlyStopped()) {
+      return;
+    }
+    if (AppStorage.get<VideoItem>('selectedVideo')) {
+      return;
+    }
+    const session = PlayerSession.getInstance();
+    if (session.hasInFlightPlayback || session.currentVideo) {
+      return;
+    }
+    const names = this.navPathStack.getAllPathName();
+    if (names.indexOf('PlayerPage') < 0) {
+      return;
+    }
+    const removed = this.navPathStack.removeByName('PlayerPage');
+    logger.info(`dismissed ${removed} restored PlayerPage(s): user explicitly stopped playback`);
+  }
+
   aboutToAppear() {
     this.ensureStores();
     setTimeout(() => this.tryPromptStartupUpdate(), 1000);
@@ -615,13 +649,33 @@ struct Index {
 
     // 首个网络工作（首页加载 / 续播恢复 / 云端同步）前先等代理就绪：socks5 模式下
     // loopback 桥是异步 listen 的，不等会让启动窗口内的请求静默直连。
-    NetworkProxyConfig.awaitReady().then(() => {
+    // 代理不可用时 HttpProxyOptions 会抛 ProxyUnavailableError（请求快速失败，绝不静默直连），
+    // 所以这里必须兜住「失败」与「一直不 settle」两种情况：否则续播恢复永远不执行，
+    // 系统已经恢复出来的播放页就只剩一排点不动的灰按钮。
+    let startupWorkStarted = false;
+    const runStartupNetworkWork = (): void => {
+      if (startupWorkStarted) {
+        return;
+      }
+      startupWorkStarted = true;
       this.homeTabController.resetFeed(false, true);
       this.consumePendingPlaybackContinuation();
       if (this.uiConfig.syncUserLibraryOnLaunch !== false) {
         this.syncUserLibraryAfterLogin();
       }
+    };
+    NetworkProxyConfig.awaitReady().then(() => {
+      runStartupNetworkWork();
+    }).catch((e: Error) => {
+      logger.warn(`startup proxy gate failed: ${e?.message || e}; continuing (requests fail fast, never go direct)`);
+      runStartupNetworkWork();
     });
+    setTimeout(() => {
+      if (!startupWorkStarted) {
+        logger.warn('startup proxy gate did not settle in time; continuing');
+        runStartupNetworkWork();
+      }
+    }, 15000);
     // 首帧后再弹：CustomDialog 依赖 UI 就绪
     setTimeout(() => {
       this.maybeShowSecureShieldDialog();

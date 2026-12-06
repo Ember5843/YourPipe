@@ -303,6 +303,16 @@ std::string BuildWarmScript(const PreparedPlayer& player)
     return "__yourpipeEjs(" + JsonEscape(input) + ")";
 }
 
+/**
+ * Asks the bundle which solvers the warm step actually extracted. A player JS
+ * variant the solver does not understand still warms cleanly but yields zero
+ * solvers, so prepare must not report hasN/hasSig optimistically.
+ */
+std::string BuildSolverInfoScript(const std::string& playerId)
+{
+    return "__ypSolverInfo(" + JsonEscape(playerId) + ")";
+}
+
 std::string BuildPreprocessScript(const std::string& playerJs)
 {
     std::string input = "{\"type\":\"player\",\"player\":" + JsonEscape(playerJs)
@@ -334,6 +344,8 @@ struct PrepareWork {
     napi_deferred deferred = nullptr;
     PreparedPlayer player;
     std::string error;
+    bool hasN = false;
+    bool hasSig = false;
 };
 
 void ExecutePrepare(napi_env, void* data)
@@ -341,8 +353,15 @@ void ExecutePrepare(napi_env, void* data)
     auto* work = static_cast<PrepareWork*>(data);
     try {
         RunScript(BuildWarmScript(work->player));
-        std::lock_guard lock(gMutex);
-        gPlayers[work->player.id] = work->player;
+        const std::string info = RunScript(BuildSolverInfoScript(work->player.id));
+        work->hasN = info.find("\"hasN\":true") != std::string::npos;
+        work->hasSig = info.find("\"hasSig\":true") != std::string::npos;
+        // Keep only players that can actually solve challenges; a zero-solver
+        // player would otherwise occupy ~4 MB and fail every decode.
+        if (work->hasN || work->hasSig) {
+            std::lock_guard lock(gMutex);
+            gPlayers[work->player.id] = work->player;
+        }
     } catch (const std::exception& e) { work->error = e.what(); }
 }
 
@@ -354,7 +373,11 @@ void CompletePrepare(napi_env env, napi_status status, void* data)
         napi_value result = nullptr; napi_create_object(env, &result);
         Set(env, result, "playerId", String(env, work->player.id));
         napi_value truth = nullptr; napi_get_boolean(env, true, &truth);
-        Set(env, result, "prepared", truth); Set(env, result, "hasN", truth); Set(env, result, "hasSig", truth);
+        napi_value hasN = nullptr; napi_get_boolean(env, work->hasN, &hasN);
+        napi_value hasSig = nullptr; napi_get_boolean(env, work->hasSig, &hasSig);
+        Set(env, result, "prepared", truth);
+        Set(env, result, "hasN", hasN);
+        Set(env, result, "hasSig", hasSig);
         napi_resolve_deferred(env, work->deferred, result);
     } else {
         napi_value error = nullptr;

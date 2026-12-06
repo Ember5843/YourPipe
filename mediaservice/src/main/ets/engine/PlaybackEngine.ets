@@ -109,6 +109,11 @@ export interface PlaybackEngine {
   pause(): void;
   stop(): void;
   seek(positionSec: number, keyframe: boolean): void;
+  /**
+   * 从头重播当前已加载的媒体（单曲循环 / 片尾按播放键 / 列表单条循环）。
+   * 不经过 isReady 门控：EOF 后若状态位丢失 Prepared，seek()/play() 会被永久延后。
+   */
+  replayFromStart(): void;
   setPlaybackSpeed(speed: number): void;
   /** 单文件循环（Shorts 单条循环）：loop-file=inf/no，跨 load 保持。 */
   setFileLoop(enabled: boolean): void;

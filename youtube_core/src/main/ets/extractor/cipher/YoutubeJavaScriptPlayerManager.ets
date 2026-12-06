@@ -52,7 +52,7 @@ export class YoutubeJavaScriptPlayerManager {
   private static readonly MAX_LOCAL_FAILURES: number = 3;
   private static readonly RETRY_DELAYS_MS: number[] = [5000, 30000];
   private static readonly PREWARM_VIDEO_ID: string = 'jNQXAC9IVRw';
-  private static readonly CACHE_VERSION: number = 1;
+  private static readonly CACHE_VERSION: number = 2;
   /** Layer 0: how long disk-persisted STS/clientVersion may be trusted before
    *  the background watch verify must confirm them again. */
   private static readonly STARTUP_META_TTL_MS: number = 6 * 60 * 60 * 1000;
@@ -180,19 +180,18 @@ export class YoutubeJavaScriptPlayerManager {
           WebClientVersionResolver.setCached(disk.webClientVersion);
         }
         const prepared = await cipher.preparePlayer(disk.playerId, disk.preprocessedPlayer) as NativePrepareResult;
-        if (prepared.prepared) {
-          YoutubeJavaScriptPlayerManager.prepared.add(disk.playerId);
-          YoutubeJavaScriptPlayerManager.setReady(disk.playerId, 'disk');
-          logger.info(`[CipherWarmup] stage=ready source=DISK_META player=${disk.playerId} `
-            + `sts=${disk.signatureTimestamp} elapsed=${Date.now() - startedAt}ms`);
-          YoutubeJavaScriptPlayerManager.prewarmFromNetwork(client).then((ok: boolean) => {
-            logger.info(`[CipherWarmup] stage=background_verify ok=${ok}`);
-          }).catch((e: Error) => {
-            logger.warn('[CipherWarmup] background verify failed', e);
-          });
-          return true;
-        }
-        logger.warn('[CipherWarmup] native rejected disk meta player, falling back to network');
+        YoutubeJavaScriptPlayerManager.requireVariantFamily(disk.playerJsUrl, 'disk_meta');
+        YoutubeJavaScriptPlayerManager.requireSolvers(prepared, 'disk_meta');
+        YoutubeJavaScriptPlayerManager.prepared.add(disk.playerId);
+        YoutubeJavaScriptPlayerManager.setReady(disk.playerId, 'disk');
+        logger.info(`[CipherWarmup] stage=ready source=DISK_META player=${disk.playerId} `
+          + `sts=${disk.signatureTimestamp} elapsed=${Date.now() - startedAt}ms`);
+        YoutubeJavaScriptPlayerManager.prewarmFromNetwork(client).then((ok: boolean) => {
+          logger.info(`[CipherWarmup] stage=background_verify ok=${ok}`);
+        }).catch((e: Error) => {
+          logger.warn('[CipherWarmup] background verify failed', e);
+        });
+        return true;
       } catch (e) {
         logger.warn('[CipherWarmup] disk meta fast path failed, falling back to network', e);
       }
@@ -240,12 +239,19 @@ export class YoutubeJavaScriptPlayerManager {
       if (cached && cached.playerId === playerId
         && (cached.playerJsUrl === playerJsUrl
           || YoutubeJavaScriptPlayerManager.isTrustedPlayerJsUrl(playerId, cached.playerJsUrl))) {
-        const prepared = await cipher.preparePlayer(playerId, cached.preprocessedPlayer) as NativePrepareResult;
-        if (!prepared.prepared) throw new Error('native runtime rejected cached Player');
-        YoutubeJavaScriptPlayerManager.prepared.add(playerId);
-        YoutubeJavaScriptPlayerManager.setReady(playerId, 'disk');
-        logger.info(`[CipherWarmup] stage=ready source=DISK player=${playerId} elapsed=${Date.now() - startedAt}ms`);
-        return true;
+        try {
+          const prepared = await cipher.preparePlayer(playerId, cached.preprocessedPlayer) as NativePrepareResult;
+          YoutubeJavaScriptPlayerManager.requireVariantFamily(cached.playerJsUrl, 'disk');
+          YoutubeJavaScriptPlayerManager.requireSolvers(prepared, 'disk');
+          YoutubeJavaScriptPlayerManager.prepared.add(playerId);
+          YoutubeJavaScriptPlayerManager.setReady(playerId, 'disk');
+          logger.info(`[CipherWarmup] stage=ready source=DISK player=${playerId} elapsed=${Date.now() - startedAt}ms`);
+          return true;
+        } catch (e) {
+          // A cached preprocessed player without solvers must not abort prewarm;
+          // refetch the variant so prepareLocalPlayer can pick a usable one.
+          logger.warn(`[CipherWarmup] stage=disk_cache_unusable player=${playerId} refetch=true`, e);
+        }
       }
       const result = await YoutubeJavaScriptPlayerManager.prepareLocalPlayer(playerId, playerJsUrl, client);
       logger.info(`[CipherWarmup] stage=ready source=NETWORK player=${playerId} success=${result} elapsed=${Date.now() - startedAt}ms`);
@@ -410,6 +416,24 @@ export class YoutubeJavaScriptPlayerManager {
     return playerId.length > 0 && /^[a-zA-Z0-9_-]+$/.test(playerId);
   }
 
+  /**
+   * Native prepare reports whether the bundled EJS actually extracted solvers.
+   * A player JS variant the solver does not understand still warms cleanly but
+   * yields zero solvers, so it must be treated as a prepare failure: otherwise
+   * the cipher is marked READY with nothing to solve with, the tv-player-ias
+   * fallback never runs, and every n/sig decode silently falls back to the
+   * remote API (which may decode with a different player JS family than the
+   * signatureTimestamp we sent, making googlevideo reject the request).
+   */
+  private static requireSolvers(prepared: NativePrepareResult, stage: string): void {
+    if (!prepared.prepared) {
+      throw new Error('Native JSVM rejected Player scripts');
+    }
+    if (!prepared.hasN || !prepared.hasSig) {
+      throw new Error(`EJS extracted no solvers (${stage} hasN=${prepared.hasN} hasSig=${prepared.hasSig})`);
+    }
+  }
+
   private static isTrustedPlayerJsUrl(playerId: string, playerJsUrl: string): boolean {
     if (!YoutubeJavaScriptPlayerManager.isValidPlayerId(playerId) || !playerJsUrl) {
       return false;
@@ -419,6 +443,34 @@ export class YoutubeJavaScriptPlayerManager {
       + '/[^?#]+/(?:base|tv-player-ias)\\.js$'
     );
     return expected.test(playerJsUrl);
+  }
+
+  /**
+   * YouTube splits player JS into families that carry different
+   * signatureTimestamp widths, and googlevideo only accepts an `n` decoded by
+   * the family matching the signatureTimestamp we send on /player: the `tcl`
+   * variants use an 8-digit STS, every other variant 5. Preparing a variant
+   * from the other family yields a well-formed but wrong `n`, which passes
+   * every local validity check and then 403s on the media request — so a
+   * family mismatch must fail instead of silently preparing.
+   */
+  private static variantMatchesStsFamily(playerJsUrl: string, sts: number): boolean {
+    if (sts <= 0) {
+      return true;
+    }
+    const isTcl = playerJsUrl.indexOf('_tcl.vflset/') >= 0;
+    const digits = String(sts).length;
+    return isTcl ? digits > 5 : digits <= 5;
+  }
+
+  /** Throws when the variant would decode `n` with a different family than the
+   *  signatureTimestamp we send on /player (see variantMatchesStsFamily). */
+  private static requireVariantFamily(playerJsUrl: string, stage: string): void {
+    const sts = PipePipeApiDecoder.peekCachedMetadata()?.signatureTimestamp ?? 0;
+    if (!YoutubeJavaScriptPlayerManager.variantMatchesStsFamily(playerJsUrl, sts)) {
+      throw new Error(
+        `Player JS family does not match signatureTimestamp (${stage} stsDigits=${String(sts).length})`);
+    }
   }
 
   private static buildTvPlayerIasUrl(playerId: string): string {
@@ -435,6 +487,7 @@ export class YoutubeJavaScriptPlayerManager {
     if (!YoutubeJavaScriptPlayerManager.isTrustedPlayerJsUrl(playerId, variantUrl)) {
       throw new Error('Rejected untrusted Player JS URL');
     }
+    YoutubeJavaScriptPlayerManager.requireVariantFamily(variantUrl, variantTag);
     const response = await client.get(variantUrl, {
       'Accept': 'text/javascript,application/javascript;q=0.9,*/*;q=0.1',
       'Referer': 'https://www.youtube.com/'
@@ -453,7 +506,7 @@ export class YoutubeJavaScriptPlayerManager {
     }
     const prepared: NativePrepareResult = await cipher.preparePlayer(
       playerId, preprocessResult.preprocessed_player);
-    if (!prepared.prepared) throw new Error('Native JSVM rejected Player scripts');
+    YoutubeJavaScriptPlayerManager.requireSolvers(prepared, variantTag);
     YoutubeJavaScriptPlayerManager.prepared.add(playerId);
     YoutubeJavaScriptPlayerManager.setReady(playerId, 'network');
     YoutubeJavaScriptPlayerManager.writeDiskCache(
