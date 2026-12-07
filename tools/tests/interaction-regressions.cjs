@@ -385,6 +385,55 @@ test('stalled HTTP download aborts without waiting for a byte or timeout', async
   assert.equal(task._abortHandlers.size, 0);
 });
 
+test('player request cancels a stalled attempt and retries on a fresh connection', async () => {
+  const requests = [];
+  const timers = new Map();
+  let timerId = 0;
+  const load = loader({
+    '@kit.BasicServicesKit': { deviceInfo: { sdkApiVersion: 26 } },
+    '@kit.ArkTS': {},
+    '../model/Localization': {},
+    '@kit.NetworkKit': { http: {
+      HttpInterceptorChain: class { addChain() {} apply() { return false; } },
+      createHttp() {
+        const req = {
+          destroyed: 0,
+          request(_url, options, callback) { this.options = options; this.callback = callback; },
+          destroy() { this.destroyed++; }
+        };
+        requests.push(req);
+        return req;
+      }
+    } }
+  }, {
+    setTimeout(fn, delay) { timers.set(++timerId, { fn, delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); }
+  });
+  function advance(delay) {
+    const timer = Array.from(timers.entries()).find(([, task]) => task.delay === delay);
+    assert.ok(timer);
+    timers.delete(timer[0]);
+    timer[1].fn();
+  }
+  const { HttpDownloader } = load('youtube_core/src/main/ets/network/HttpDownloader.ets');
+  const downloader = new HttpDownloader(false);
+  const response = downloader.post('https://example.test/youtubei/v1/player', '{}',
+    {}, undefined, 'application/json', 6500, 2);
+  assert.equal(requests[0].options.reuseConnections, true);
+  advance(6500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests[0].destroyed, 1);
+  requests[0].callback(null, { responseCode: 200, result: 'expired' });
+  advance(1000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].options.reuseConnections, false);
+  requests[1].callback(null, { responseCode: 200, result: 'fresh' });
+  assert.equal((await response).result, 'fresh');
+  assert.equal(requests[1].destroyed, 1);
+  assert.equal(timers.size, 0);
+});
+
 test('candidate success is isolated from active credentials and account-cookie observer', async () => {
   const { session, cookie, Downloader } = authFixture();
   session.saveCookieCredential(cookie('old'));
@@ -542,4 +591,61 @@ test('replacing one Cookie account with another resets visitor and PoToken cache
   assert.equal(tokenResets, 1);
   AuthStateHelper.refresh();
   assert.equal(identityResets, 1);
+});
+
+
+test('playback extras wait for the first playback position and start only once', () => {
+  const file = 'entry/src/main/ets/common/PlayerSession.ets';
+  const adapters = {};
+  for (const match of fs.readFileSync(path.join(root, file), 'utf8').matchAll(/from\s+['"]([^'"]+)['"]/g)) adapters[match[1]] = {};
+  adapters['./AppLog'] = loggerModule;
+  const timers = new Map();
+  const runtime = {
+    setTimeout(callback) { timers.set(1, callback); return 1; },
+    clearTimeout(id) { timers.delete(id); }
+  };
+  const { PlayerSession } = loader(adapters, runtime)(file);
+  const session = Object.create(PlayerSession.prototype);
+  const listeners = new Set();
+  let extrasRequests = 0;
+  Object.assign(session, {
+    _sessionId: 7, _playGeneration: 9, _currentVideo: { videoId: 'video' },
+    _controller: {
+      getPlaybackState: () => ({ isPlaying: false, currentTime: 0 }),
+      subscribePlaybackState: (listener) => listeners.add(listener),
+      unsubscribePlaybackState: (listener) => listeners.delete(listener)
+    },
+    fetchPlaybackExtrasInBackground: () => { extrasRequests++; }
+  });
+
+  session.fetchPlaybackExtrasAfterStartup({}, { videoId: 'video' }, 7, 9, true);
+  for (const listener of listeners) listener({ isPlaying: true, currentTime: 0 });
+  assert.equal(extrasRequests, 0);
+  for (const listener of listeners) listener({ isPlaying: true, currentTime: 0.2 });
+  assert.equal(extrasRequests, 1);
+  assert.equal(listeners.size, 0);
+  assert.equal(timers.size, 0);
+});
+
+test('recent playback is reusable only in its current auth partition and time window', async () => {
+  const file = 'entry/src/main/ets/features/player/YouTubePlayService.ets';
+  const adapters = {};
+  for (const match of fs.readFileSync(path.join(root, file), 'utf8').matchAll(/from\s+['"]([^'"]+)['"]/g)) adapters[match[1]] = {};
+  adapters['../../common/AppLog'] = loggerModule;
+  const { YouTubePlayService } = loader(adapters)(file);
+  const service = Object.create(YouTubePlayService.prototype);
+  const result = { success: true };
+  let partition = 'auth';
+  Object.assign(service, {
+    prefetchPartition: () => partition,
+    recentPlayback: { key: 'auth|video', result, fetchedAtMs: Date.now() },
+    prefetchedResults: new Map(), prefetchInFlight: new Map()
+  });
+  assert.equal(await service.takePrefetched('other'), undefined);
+  assert.equal(await service.takePrefetched('video'), result);
+  partition = 'guest';
+  assert.equal(await service.takePrefetched('video'), undefined);
+  partition = 'auth';
+  service.recentPlayback.fetchedAtMs -= 100000;
+  assert.equal(await service.takePrefetched('video'), undefined);
 });

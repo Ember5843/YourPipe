@@ -62,6 +62,10 @@ interface PrefetchedPlayResult {
   fetchedAtMs: number;
 }
 
+interface RecentPlayback extends PrefetchedPlayResult {
+  key: string;
+}
+
 /**
  * Bridges SABR session RELOAD_PLAYER / ROTATE_IDENTITY re-probes into the
  * play service extraction mutex. A class (not an object literal) so the
@@ -151,6 +155,7 @@ export class YouTubePlayService {
 
   // ── 队列预取（Layer 4）：播放稳定后提前提取下一个视频的流，切换时零网络 ──
   private static readonly PREFETCH_TTL_MS: number = 30 * 60 * 1000;
+  private static readonly RECENT_PLAYBACK_TTL_MS: number = 90 * 1000;
   /**
    * Prefetch caches partitioned by the effective playback-auth state
    * (`guest` | `auth`). Prefetched stream URLs and DASH-pot injections are only
@@ -164,6 +169,7 @@ export class YouTubePlayService {
    * its cache, it is never deleted and never consumed from the wrong side.
    */
   private prefetchedResults: Map<string, PrefetchedPlayResult> = new Map();
+  private recentPlayback?: RecentPlayback;
   private prefetchInFlight: Map<string, Promise<YouTubePlayResult>> = new Map();
   private prefetchGeneration: number = 0;
 
@@ -283,6 +289,12 @@ export class YouTubePlayService {
   async takePrefetched(videoId: string): Promise<YouTubePlayResult | undefined> {
     const key = this.prefetchCacheKey(videoId);
     const generation = this.prefetchGeneration;
+    const recent = this.recentPlayback;
+    if (recent?.key === key && Date.now() - recent.fetchedAtMs < YouTubePlayService.RECENT_PLAYBACK_TTL_MS) {
+      this.pendingDashPotPromise = null;
+      logger.info(`${TAG} recent playback hit age=${Date.now() - recent.fetchedAtMs}ms`);
+      return recent.result;
+    }
     const cached = this.prefetchedResults.get(key);
     if (cached) {
       if (Date.now() - cached.fetchedAtMs < YouTubePlayService.PREFETCH_TTL_MS) {
@@ -355,6 +367,7 @@ export class YouTubePlayService {
     if (this.prefetchedResults.size > 0 || this.prefetchInFlight.size > 0) {
       logger.info(`${TAG} prefetch cache cleared (both partitions) results=${this.prefetchedResults.size} inFlight=${this.prefetchInFlight.size}`);
     }
+    this.recentPlayback = undefined;
     this.prefetchedResults.clear();
     this.prefetchInFlight.clear();
     this.dashPotInjections.clear();
@@ -581,7 +594,7 @@ export class YouTubePlayService {
       // youtube-dual session builder, never by the product EDL single-session
       // path — the prefetch was dead upstream traffic inside the TTFF window.
       // (LocalMediaProxy.prefetchLikelyDashSidx stays available for the dual path.)
-      return {
+      const result: YouTubePlayResult = {
         success: true,
         videoInfo: videoInfo,
         playerStreams: playerStreams,
@@ -589,6 +602,12 @@ export class YouTubePlayService {
         storyboard: videoInfo.storyboard,
         heatmap: videoInfo.heatmap
       };
+      // Reopening one recent VOD can reuse the bootstrap, with a fresh media session.
+      if (!forPrefetch && !videoInfo.isLive && playerStreams.length > 0
+        && playerStreams.every((stream: StreamInfo) => stream.deliveryMethod === 'SABR')) {
+        this.recentPlayback = { key: `${partition}|${videoId}`, result: result, fetchedAtMs: Date.now() };
+      }
+      return result;
     } catch (e) {
       const errorCode = this.analyzeErrorCode(e as Error);
       logger.error(`${TAG} play() extraction exception: errorCode=${errorCode} message=${(e as Error).message}`);

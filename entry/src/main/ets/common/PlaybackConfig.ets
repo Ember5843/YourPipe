@@ -43,6 +43,8 @@ function normalizeQuality(value: string, fallback: VideoQualityCap): VideoQualit
 export type CacheSecs = '5' | '10' | '20' | '30' | '60';
 export type DemuxerReadahead = '5' | '8' | '15' | '30' | '60';
 export type DemuxerMaxBytes = '10' | '20' | '50' | '100';
+const DEFAULT_CACHE_SECS: CacheSecs = '20';
+const DEFAULT_DEMUXER_READAHEAD: DemuxerReadahead = '15';
 export type GpuApi = 'auto' | 'opengl' | 'vulkan';
 export type BackgroundVideoOffDelay = '0' | '5' | '15' | '30' | '60';
 
@@ -284,9 +286,9 @@ export class PlaybackConfig {
   /** 硬件解码开关 */
   @Track hwdecEnabled: boolean = true;
   /** 内存缓存时长（秒） */
-  @Track cacheSecs: CacheSecs = '10';
+  @Track cacheSecs: CacheSecs = DEFAULT_CACHE_SECS;
   /** 预读缓冲时长（秒） */
-  @Track demuxerReadaheadSecs: DemuxerReadahead = '8';
+  @Track demuxerReadaheadSecs: DemuxerReadahead = DEFAULT_DEMUXER_READAHEAD;
   /** 解封装器最大缓冲区（MB） */
   @Track demuxerMaxBytes: DemuxerMaxBytes = '20';
   /** GPU 渲染 API */
@@ -345,8 +347,8 @@ export class PlaybackConfig {
     this.backgroundVideoOffDelaySec = '15';
     this.autoPlayNext = true;
     this.hwdecEnabled = true;
-    this.cacheSecs = '10';
-    this.demuxerReadaheadSecs = '8';
+    this.cacheSecs = DEFAULT_CACHE_SECS;
+    this.demuxerReadaheadSecs = DEFAULT_DEMUXER_READAHEAD;
     this.demuxerMaxBytes = '20';
     this.gpuApi = 'auto';
     this.guestPlayerClient = 'visionos';
@@ -429,10 +431,11 @@ export class PlaybackConfig {
 
     // MPV 播放器设置
     cfg.hwdecEnabled = PreferencesStore.getString('cfg_pb_hwdecEnabled', 'true') === 'true';
-    const cacheSecs = PreferencesStore.getString('cfg_pb_cacheSecs', '10');
-    cfg.cacheSecs = CACHE_SECS_LABELS.includes(cacheSecs as CacheSecs) ? cacheSecs as CacheSecs : '10';
-    const readahead = PreferencesStore.getString('cfg_pb_demuxerReadaheadSecs', '8');
-    cfg.demuxerReadaheadSecs = DEMUXER_READAHEAD_LABELS.includes(readahead as DemuxerReadahead) ? readahead as DemuxerReadahead : '8';
+    const cacheSecs = PreferencesStore.getString('cfg_pb_cacheSecs', DEFAULT_CACHE_SECS);
+    cfg.cacheSecs = CACHE_SECS_LABELS.includes(cacheSecs as CacheSecs) ? cacheSecs as CacheSecs : DEFAULT_CACHE_SECS;
+    const readahead = PreferencesStore.getString('cfg_pb_demuxerReadaheadSecs', DEFAULT_DEMUXER_READAHEAD);
+    cfg.demuxerReadaheadSecs = DEMUXER_READAHEAD_LABELS.includes(readahead as DemuxerReadahead)
+      ? readahead as DemuxerReadahead : DEFAULT_DEMUXER_READAHEAD;
     const maxBytes = PreferencesStore.getString('cfg_pb_demuxerMaxBytes', '20');
     cfg.demuxerMaxBytes = DEMUXER_MAX_BYTES_LABELS.includes(maxBytes as DemuxerMaxBytes) ? maxBytes as DemuxerMaxBytes : '20';
     const gpuApi = PreferencesStore.getString('cfg_pb_gpuApi', 'auto');
