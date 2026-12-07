@@ -514,16 +514,19 @@ export class HttpDownloader {
     data?: string,
     localization?: Localization,
     enableRetry: boolean = true,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    attemptLimit?: number
   ): Promise<http.HttpResponse> {
     const accountRevision = HttpDownloader.accountRevisionProvider();
     let lastError: HttpError | null = null;
     let attempt = 0;
-    const maxAttempts = enableRetry ? HttpDownloader.MAX_RETRIES : 1;
+    const maxAttempts = enableRetry ? (attemptLimit ?? HttpDownloader.MAX_RETRIES) : 1;
 
     while (attempt < maxAttempts) {
       attempt++;
       let httpRequest: http.HttpRequest | null = null;
+      let deadlineTimer: number = -1;
+      let deadlineExpired = false;
       try {
         logger.debug(`${method} ${url} (attempt ${attempt}/${maxAttempts})`);
 
@@ -547,7 +550,9 @@ export class HttpDownloader {
           chain.addChain([
             new RedirectAuthStripInterceptor(),
             new FinalResponseHookInterceptor((resp: http.HttpResponse) => {
-              this.notifySetCookie(resp, url, accountRevision);
+              if (!deadlineExpired) {
+                this.notifySetCookie(resp, url, accountRevision);
+              }
             })
           ]);
           interceptorsApplied = chain.apply(request);
@@ -569,14 +574,35 @@ export class HttpDownloader {
           'usingCache': false
         }
         HttpDownloader.applyConnectionPoolReuse(httpOptions);
+        if (attemptLimit !== undefined && attempt > 1 && deviceInfo.sdkApiVersion >= 26) {
+          (httpOptions as Record<string, ESObject>)['reuseConnections'] = false;
+        }
         HttpDownloader.applyProxyToOptions(httpOptions, url);
 
         // 4. 发送请求并获取响应
         const response = await new Promise<http.HttpResponse>((resolve, reject) => {
+          if (attemptLimit !== undefined) {
+            deadlineTimer = setTimeout(() => {
+              deadlineExpired = true;
+              reject(new Error('Player request timed out'));
+              try {
+                request.destroy();
+                httpRequest = null;
+              } catch (_error) {
+                // The common cleanup retries if the native request was still closing.
+              }
+            }, timeoutMs);
+          }
           request.request(
             url,
             httpOptions,
             (err: BusinessError, data: http.HttpResponse) => {
+              if (deadlineTimer >= 0) {
+                clearTimeout(deadlineTimer);
+              }
+              if (deadlineExpired) {
+                return;
+              }
               if (!err) {
                 logger.debug(`Response code: ${data.responseCode}`);
                 resolve(data);
@@ -628,7 +654,8 @@ export class HttpDownloader {
           logger.error(`HTTP error: ${httpError.getFriendlyMessage()}`);
 
           // 如果是可恢复的错误且还有重试机会，则重试
-          if (httpError.isRecoverable && attempt < maxAttempts) {
+          if (httpError.isRecoverable && attempt < maxAttempts
+            && (attemptLimit === undefined || response.responseCode !== 429)) {
             logger.debug(`Retrying in ${HttpDownloader.RETRY_DELAY}ms...`);
             await this.sleep(HttpDownloader.RETRY_DELAY * attempt); // 递增延迟
             continue;
@@ -650,7 +677,9 @@ export class HttpDownloader {
         const businessError = err as BusinessError;
 
         // 网络层错误（连接失败、超时、CONNECT 阶段代理 407 等）
-        const httpError = HttpDownloader.fromNetworkError(businessError, url, method);
+        const httpError = deadlineExpired
+          ? new HttpError('Player request timed out', url, method, 408)
+          : HttpDownloader.fromNetworkError(businessError, url, method);
 
         lastError = httpError;
 
@@ -664,6 +693,9 @@ export class HttpDownloader {
         // 不再重试，抛出错误
         throw lastError;
       } finally {
+        if (deadlineTimer >= 0) {
+          clearTimeout(deadlineTimer);
+        }
         // 统一清理：成功、重试 continue、抛错路径都销毁本次创建的 request
         if (httpRequest) {
           try {
@@ -736,14 +768,15 @@ export class HttpDownloader {
     headers?: Record<string, string[]>,
     localization?: Localization,
     contentType?: string,
-    timeoutMs: number = 30000
+    timeoutMs: number = 30000,
+    attemptLimit?: number
   ): Promise<http.HttpResponse> {
     // 处理 Content-Type
     const postHeaders: Record<string, string[] | string> = headers ? headers : {}
     if (contentType) {
       postHeaders['Content-Type'] = [contentType]
     }
-    return this.request('POST', url, postHeaders, data, localization, true, timeoutMs)
+    return this.request('POST', url, postHeaders, data, localization, true, timeoutMs, attemptLimit)
   }
 
   /**

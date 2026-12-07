@@ -10,6 +10,8 @@ import { buildWebRailHeaders, SOCS_CONSENT_COOKIE } from '../auth/WebRailHeaders
 import { ClientVersionGet } from '../common/WebClientVersionResolver';
 
 const logger = YTCoreLogger.getInstance('YouTubeHttpClient');
+const PLAYER_HTTP_TIMEOUT_MS = 6500;
+const PLAYER_HTTP_ATTEMPTS = 2;
 
 /**
  * YouTube HTTP 客户端
@@ -136,7 +138,11 @@ export class YouTubeHttpClient implements ClientVersionGet {
     }
 
     try {
-      const response: http.HttpResponse = await this.downloader.post(url, data, postHeaders, this.localization, contentType);
+      const isPlayerRequest = target.endsWith('/youtubei/v1/player');
+      const response: http.HttpResponse = await this.downloader.post(
+        url, data, postHeaders, this.localization, contentType,
+        isPlayerRequest ? PLAYER_HTTP_TIMEOUT_MS : undefined,
+        isPlayerRequest ? PLAYER_HTTP_ATTEMPTS : undefined);
       this.saveCookiesFromResponse(response, url);
       logger.info(`[NET] id=${requestId} phase=complete method=POST target=${target} status=${response.responseCode} elapsed=${Date.now() - startedAt}ms`);
       return response;

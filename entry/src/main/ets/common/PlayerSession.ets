@@ -1,7 +1,7 @@
 import { AppLog } from './AppLog';
 import { PlaybackRestoreGuard } from './PlaybackRestoreGuard';import { AppDataEpoch } from './AppDataEpoch';
 import { AbilityConstant, common } from '@kit.AbilityKit';
-import { AvPlayerController, VideoData, PlayerState, StateChangeListener, LocalMediaProxy, SubtitleTrack } from 'mediaservice';
+import { AvPlayerController, VideoData, PlayerState, StateChangeListener, LocalMediaProxy, SubtitleTrack, PlaybackState } from 'mediaservice';
 import { VideoInfo, VideoItem } from 'youtube_core';
 import { YouTubePlayResult, YouTubePlayService } from '../features/player/YouTubePlayService';
 // [DISABLED] P3：import { AsrLiveCaptionService } from '../features/player/asr/AsrLiveCaptionService';
@@ -94,6 +94,7 @@ export class PlayerSession {
   private _lastPlayError: ErrorInfo | null = null;
   private _cachedChannelProfiles: Map<string, CachedChannelProfile> = new Map();
   private _activeExtrasVideoId: string = '';
+  private cancelPendingPlaybackExtras?: () => void;
   private _pendingResumeSec: number = -1;
   private _pendingAutoPlay: boolean | null = null;
   /** 下一次 prepare 跳过 prefetch,强制新鲜提取(失败重试用,一次性) */
@@ -1378,7 +1379,7 @@ export class PlayerSession {
           this.fetchLiveVariantsInBackground(playService, result.videoInfo, sessionId);
         }
         logger.info(`${TAG} [STARTUP] attempt=${attemptId} stage=source_submitted elapsed=${Date.now() - prepared.startedAt}ms`);
-        this.fetchPlaybackExtrasInBackground(playService, result.videoInfo, sessionId);
+        this.fetchPlaybackExtrasAfterStartup(playService, result.videoInfo, sessionId, generation, shouldPlay);
         this.startWatchSaveTimer();
         this.scheduleQueuePrefetch(videoId);
         return videoSource;
@@ -1757,6 +1758,38 @@ export class PlayerSession {
     });
   }
 
+  private fetchPlaybackExtrasAfterStartup(playService: YouTubePlayService, videoInfo: VideoInfo,
+    sessionId: number, generation: number, autoplay: boolean): void {
+    this.cancelPendingPlaybackExtras?.();
+    const run = (): void => {
+      if (this.isPlayContextCurrent(sessionId, generation, videoInfo.videoId)) {
+        this.fetchPlaybackExtrasInBackground(playService, videoInfo, sessionId);
+      }
+    };
+    const controller = this._controller;
+    const playbackHasStarted = (state: PlaybackState): boolean => state.isPlaying && state.currentTime > 0;
+    if (!autoplay || playbackHasStarted(controller.getPlaybackState())) {
+      run();
+      return;
+    }
+    const begin = (): void => {
+      this.cancelPendingPlaybackExtras?.();
+      run();
+    };
+    const onState = (state: PlaybackState): void => {
+      if (playbackHasStarted(state)) {
+        begin();
+      }
+    };
+    const timer = setTimeout(begin, 2500);
+    this.cancelPendingPlaybackExtras = (): void => {
+      clearTimeout(timer);
+      controller.unsubscribePlaybackState(onState);
+      this.cancelPendingPlaybackExtras = undefined;
+    };
+    controller.subscribePlaybackState(onState);
+  }
+
   private fetchPlaybackExtrasInBackground(playService: YouTubePlayService, videoInfo: VideoInfo, sessionId: number): void {
     const videoId = videoInfo.videoId;
     this._activeExtrasVideoId = videoId;
@@ -2036,6 +2069,7 @@ export class PlayerSession {
     this._forceRefreshNextPrepare = false;
     this._cachedVideoSource = null;
     this._lastPlayError = null;
+    this.cancelPendingPlaybackExtras?.();
     this._activeExtrasVideoId = '';
     this._cachedChannelProfiles.clear();
     if (!preservePiP) {

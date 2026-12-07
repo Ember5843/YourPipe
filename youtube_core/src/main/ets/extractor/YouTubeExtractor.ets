@@ -133,12 +133,6 @@ interface StoryboardExtractResult {
   info?: StoryboardInfo;
 }
 
-interface PlaybackEnrichmentTask {
-  webMetaPromise: Promise<PlayerResponse | undefined>;
-  nextPromise: Promise<NextResponse | null>;
-  startedAt: number;
-}
-
 export interface PlaybackStreamingContext {
   videoId: string;
   visitorData: string;
@@ -298,8 +292,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   // Live HLS recovered via extra MWEB player (PipePipe mwebHlsManifestUrl).
   private mwebHlsManifestUrl: string = '';
 
-  // Cached /next from extractVideoStreams (PipePipe onFetchPage await); reused by extras.
-  private playbackEnrichmentTasks: Map<string, PlaybackEnrichmentTask> = new Map();
+  // TV responses sometimes need WEB metadata to decide whether playback is live.
+  private liveClassificationMetadata: Map<string, Promise<PlayerResponse | undefined>> = new Map();
 
   // Localization settings (playback path overwrites via YouTubePlayService)
   public hl: string = 'en-GB';
@@ -1254,7 +1248,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
 
   /**
    * Extract video streams — PipePipe onFetchPage shape:
-   * STS (latest-player primary) → parallel meta + next + stream player → ensureStreams.
+   * STS (latest-player primary) → stream player → ensureStreams.
    * No watch HTML on critical path; no stream-player pre-fire/retry.
    */
   async extractVideoStreams(videoId: string, hooks?: PlaybackExtractionHooks): Promise<VideoInfo> {
@@ -1268,6 +1262,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   ): Promise<VideoInfo> {
     const criticalStartedAt = Date.now();
     const attemptId = hooks?.attemptId || videoId;
+    this.liveClassificationMetadata.delete(videoId);
     logger.info(`Extracting video streams for: ${videoId}`);
     this.errors = [];
     this.mwebHlsManifestUrl = '';
@@ -1326,38 +1321,6 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       logger.info(`[TIMING] video=${videoId} stage=clientVersion elapsed=${Date.now() - versionStartedAt}ms`);
       return value;
     });
-    const enrichmentStartedAt = Date.now();
-    const webMetaPromise = versionPromise.then(() => {
-      const startedAt = Date.now();
-      return this.fetchWebMetadataPlayerResponse(videoId).then((value: PlayerResponse | undefined) => {
-        logger.info(`[TIMING] video=${videoId} stage=metadata elapsed=${Date.now() - startedAt}ms`);
-        return value;
-      });
-    }).catch((e: Error) => {
-      logger.warn(`[META] background fetch failed video=${videoId}: ${e.message || e}`);
-      return undefined;
-    });
-    const nextPromise = versionPromise.then(() => {
-      const startedAt = Date.now();
-      return this.fetchNextResponse(videoId).then((value: NextResponse | null) => {
-        logger.info(`[TIMING] video=${videoId} stage=next elapsed=${Date.now() - startedAt}ms`);
-        return value;
-      });
-    }).catch((e: Error) => {
-      logger.warn(`[NEXT] background fetch failed video=${videoId}: ${e.message || e}`);
-      return null;
-    });
-    const enrichmentTask: PlaybackEnrichmentTask = {
-      webMetaPromise: webMetaPromise,
-      nextPromise: nextPromise,
-      startedAt: enrichmentStartedAt
-    };
-    this.playbackEnrichmentTasks.set(videoId, enrichmentTask);
-    setTimeout(() => {
-      if (this.playbackEnrichmentTasks.get(videoId) === enrichmentTask) {
-        this.playbackEnrichmentTasks.delete(videoId);
-      }
-    }, 120000);
 
     const sts = await stsPromise;
     if (sts === undefined || sts <= 0) {
@@ -1403,7 +1366,6 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     if (!innertubePlayers.player) {
       if (!forceFreshPlayerMetadata) {
         logger.warn(`[STARTUP] attempt=${attemptId} stage=stream_player_retry reason=empty_response`);
-        this.playbackEnrichmentTasks.delete(videoId);
         return this.extractVideoStreamsAttempt(videoId, hooks, true);
       }
       throw new ExtractionException('stream player returned no playerResponse after metadata refresh');
@@ -1444,6 +1406,14 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
 
     if (!isLive && isPossibleTvLive) {
       const liveMetaStartedAt = Date.now();
+      const webMetaPromise = versionPromise.then(() => this.fetchWebMetadataPlayerResponse(videoId))
+        .catch(() => undefined);
+      this.liveClassificationMetadata.set(videoId, webMetaPromise);
+      setTimeout(() => {
+        if (this.liveClassificationMetadata.get(videoId) === webMetaPromise) {
+          this.liveClassificationMetadata.delete(videoId);
+        }
+      }, 120000);
       const webMeta = await webMetaPromise;
       if (webMeta) {
         metaBase = webMeta;
@@ -1495,7 +1465,6 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     } catch (e) {
       if (!forceFreshPlayerMetadata && this.shouldRetryWithFreshPlayerMetadata(e as Error)) {
         logger.warn(`[STARTUP] attempt=${attemptId} stage=url_decode_retry reason=stale_player_metadata`);
-        this.playbackEnrichmentTasks.delete(videoId);
         return this.extractVideoStreamsAttempt(videoId, hooks, true);
       }
       throw e as Error;
@@ -1612,17 +1581,15 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   async fetchPlaybackExtras(videoId: string, playerResponse?: PlayerResponse): Promise<VideoInfo> {
     logger.info(`Fetching playback extras for: ${videoId}`);
     const startedAt = Date.now();
-    const task = this.playbackEnrichmentTasks.get(videoId);
-    const webMetaPromise = task?.webMetaPromise
-      ?? this.fetchWebMetadataPlayerResponse(videoId).catch(() => undefined);
-    const nextPromise = task?.nextPromise
-      ?? this.fetchNextResponse(videoId).catch(() => null);
+    // Start optional requests only after a source has been submitted for playback.
+    const versionPromise = this.ensureWebClientVersion();
+    const earlyMetadata = this.liveClassificationMetadata.get(videoId);
+    this.liveClassificationMetadata.delete(videoId);
     const settled = await Promise.allSettled([
-      webMetaPromise,
-      nextPromise,
+      earlyMetadata ?? versionPromise.then(() => this.fetchWebMetadataPlayerResponse(videoId)),
+      versionPromise.then(() => this.fetchNextResponse(videoId)),
       this.fetchDislikeCount(videoId)
     ]);
-    this.playbackEnrichmentTasks.delete(videoId);
 
     const webMeta = settled[0].status === 'fulfilled'
       ? settled[0].value as PlayerResponse | undefined : undefined;
@@ -1657,7 +1624,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       this.enrichFromNextResponse(baseInfo, nextResponse, webMeta ?? playerResponse);
     }
 
-    logger.info(`[TIMING] video=${videoId} stage=backgroundEnrichment elapsed=${Date.now() - startedAt}ms totalSinceStart=${task ? Date.now() - task.startedAt : -1}ms`);
+    logger.info(`[TIMING] video=${videoId} stage=backgroundEnrichment elapsed=${Date.now() - startedAt}ms`);
 
     return baseInfo;
   }
@@ -1887,7 +1854,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     this.configuredCpn = undefined;
     this.configuredSourceClient = undefined;
     this.mwebHlsManifestUrl = '';
-    this.playbackEnrichmentTasks.clear();
+    this.liveClassificationMetadata.clear();
     // 注意：cachedSignatureTimestamp 是进程级 STS 缓存，不在此清空，复用提速
     logger.debug('Cache cleared');
   }
