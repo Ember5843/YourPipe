@@ -245,8 +245,14 @@ youtube_core/src/main/
     (audio 16 MiB; video 48 / 80 / 128 MiB by bitrate), active demands are
     pinned against eviction, served segments are released via
     `markSegmentServed()`, and seeks abort stale in-flight POSTs via
-    `abortActivePumpForSeek` (`seekEpoch` guards against pre-seek cookie
-    contamination). `HttpDownloader.postBinaryStreamOnce` bounds connect (10s),
+    `abortActivePumpForSeek` (`seekEpoch` skips stale pre-seek media headers
+    while still absorbing server `playbackCookie` / contexts — `playbackCookie`
+    is preserved across seeks and cleared only by `resetProtocolState()`).
+    `setPlayHeadMs()` drives local cache eviction only; each UMP POST sends the
+    demanded segment's exact timeline `startMs` as `playerTimeMs` with exact
+    `bufferedRange` boundaries and playback `bufferByteBudget = 1` (fields
+    74/75, PipePipe PR #132/#137; 0 for offline downloads).
+    `HttpDownloader.postBinaryStreamOnce` bounds connect (10s),
     first-byte (10s), and idle-read (12s) stalls.
   The buffered path (`sabrDecodeBody` / `umpReadAll`) stays for the offline
   downloader and the unit tests.
@@ -276,24 +282,64 @@ youtube_core/src/main/
   ingested or cached** — the pump re-POSTs up to 3 times, then throws;
   non-recoverable issues throw immediately. This also keeps bare media
   headers of a bad response from advancing the advertised buffered range.
-- **Protection state machine** (policy layer, PipePipe origin/main): responses
-  are decided by `BuiltinSabrSessionPolicy` → action chains, executed by
-  `YoutubeSabrSession`. No-media + status>=3 (attestation required) fails
-  immediately (`kind='attestation_required'`). status==2 (pending) rotates
-  first **with or without media** (PipePipe parity — a pending response can
-  carry the demanded segment): `ROTATE_IDENTITY` (budget 3: invalidate
-  identity → re-probe via `reprobeSabrInfo` → visitorData must change → epoch
-  reset; local progress (FormatProgress + segment cache) lives in
-  `YoutubeSabrStreamState` outside the epoch, and `executeRotateIdentity`
-  only calls `epoch.resetServerState()` (cookie/contexts/poToken cleared),
-  so progress survives untouched and the fresh epoch still advertises the
-  cached range); with media a successful
-  rotation retries the fetch loop and the preserved segmentCache delivers.
-  No-media pending falls through `APPLY_PO_TOKEN` (force-refresh budget 2,
-  resets when media arrives) → `RELOAD_PLAYER` (only once the refresh budget
-  is spent) → FAIL. The pending counter increments only on no-media pending
-  responses; three consecutive fail regardless. All budgets live in
-  `policy/SabrSessionPolicy.ets` (`SABR_MAX_*`).
+- **Rejected media URL / proxy auth**: a SABR UMP POST rejected with HTTP
+  403/410 is thrown as `SabrProtocolException` kind `'url_expired'`; HTTP 407 as
+  `'proxy_auth'`. Both are terminal for the session (never retried as generic
+  network / protection): mediaservice `SabrDashProxy` answers 403 and records
+  the class on the loopback session so the controller error ladder refreshes
+  the stream URL once (or reports proxy auth failure) per PipePipe
+  `InvalidResponseCodeException` handling.
+- **Protection state machine** (PipePipe `fix/sabr-status-recovery` —
+  "stop SABR protection retry loops"): the session **never re-mints on its own**.
+  `BuiltinSabrSessionPolicy` decides: sabrError → FAIL; redirect → apply (budget
+  3); **status==3 (`isAttestationRequired`, exactly 3) → FAIL
+  (`kind='attestation_required'`) immediately**; reloadRequested → RELOAD_PLAYER
+  → FAIL(reload_exhausted); otherwise CONTINUE + honor the server backoff.
+  status==2 pending + no media is only **counted** —
+  `SABR_MAX_CONSECUTIVE_ATTESTATION_PENDING` (3) in a row fails the session.
+  There is no `apply_po_token` / `rotate_identity` action and no force-refresh
+  provider overload any more: a refused token is terminal for the session, and
+  replacing it is the **coordinator's** decision (mediaservice
+  `SabrSessionStore.recoverAttestation` — PipePipe `SabrRequestCoordinator` +
+  `SabrAttestationRetryHandler`, budget 3 per lease, reset on media).
+- **PoToken is up-front and mandatory** (PipePipe `SabrSessionHelper`): the
+  bootstrap carries the token the /player request used
+  (`YoutubeSabrInfo.poToken` ← `ClientFetchResult.playerPoToken`), and
+  `YoutubeSabrSession` attaches it from its very first POST. An unattested
+  session only gets a short grace period and is then refused with status 3 +
+  backoff forever, so mediaservice refuses to build one without a token.
+- **Attestation request alignment** (PipePipe "align SABR attestation
+  requests"): `ClientFetchResult` carries the **exact visitorData and
+  clientVersion written into the /player body**, and `buildSabrInfo` carries
+  them forward into `YoutubeSabrInfo` instead of re-resolving / re-pinning —
+  the media token and the UMP session must stay in the client context the
+  request used.
+- **Auth-context isolation** (`identity/SabrAuthContext` + `auth/PlaybackAuthSnapshot`):
+  our state matrix (credential presence web/TV/both/none × master switch ×
+  user-data auth × playback auth × account revision × endpoint) is far wider
+  than upstream's single `loggedIn`. Each extraction/reprobe captures ONE
+  immutable `PlaybackAuthSnapshot` via `captureCurrentPlaybackAuthSnapshot()`
+  (registers it under the context key): frozen web cookie + SAPISID secret,
+  TV snapshot fields + revision-fenced Bearer fetch (`AuthSessionManager.
+  getTvAuthorizationHeaderForRevision`), effective playback rail/toggles and
+  the **base** endpoint (`YoutubePlayerClientConfig.getBaseYoutubePlayerClient`,
+  ignoring one-shot fallback override). `/player` and metadata `/player`
+  requests receive that snapshot through `YouTubeHttpClient.postJson(...,
+  authSnapshot)` so HTTP headers never read live AuthSessionManager state
+  after an await; `ClientFetchContext.authContextKey` always comes from the
+  snapshot. `YoutubeSabrInfo.authContextKey`, identity pins
+  (`SessionIdentityManager`, one per context key), PoToken caches, minter
+  bundle/epoch and SABR lease keys are ALL scoped to that key; mid-playback
+  re-probes look the original snapshot up by context key and fail fast if it
+  was retired by a credential change (`reprobeSabrInfo` → undefined). Context
+  key uses the base client, so a temporary fallback override never creates a
+  ghost context; fallback uses the same snapshot with a route override.
+  `YoutubeJavaScriptPlayerManager.prewarmedVisitorData` is anonymous watch
+  page data and is only used for `guest|` contexts; auth contexts pin their
+  own bootstrap/player-response identity. SABR-capable `/player` requests
+  require a PoToken within ONE 5s budget and throw `PoTokenUnavailableError`
+  on failure (no unattested mweb request / SABR bootstrap); `buildSabrInfo`
+  also refuses to build a tokenless bootstrap.
 - **BotGuard attestation bootstrap** (PipePipe parity): the initial
   attestation challenge is bound to the home page session's `EVENT_ID` and
   embedded in the page HTML (`window.ytAtN`). Parse the bootstrap only from
@@ -465,11 +511,15 @@ Fine-grained toggles: useAuthForUserData, useAuthForPlayback, master authEnabled
   after `init`, so internal invalidation paths also refresh `authStatus`,
   run credential-fingerprint detection, and reset visitorData/PoToken caches.
 - Prefer `getWebAuthorizationHeader` / `getTvAuthorizationHeader` at call sites.
-- Credential-state changes (login/logout/rail switch) must reset the pinned
-  session identity + PoToken caches (PipePipe LocalDomPoTokenProvider
-  credential-bound isolation): entry `AuthStateHelper.refresh()` does this via
-  a credential-rail fingerprint → `resetSessionVisitorData()` +
-  `SabrWebViewPoTokenProvider.resetForAuthChange()`.
+- Credential-state changes (login/logout/account replacement/server-cleared/
+  invalid_grant) retire old playback contexts: entry `AuthStateHelper.refresh()`
+  reconciles the endpoint first, classifies the credential-rail+revision
+  fingerprint change, then calls `SessionIdentityManager.invalidateAll()`,
+  `resetPrewarmedVisitorData()`, `SabrWebViewPoTokenProvider.resetForAuthChange()`,
+  `clearPlaybackAuthSnapshots()` and
+  `sabrSessionStore.closeAllPlaybackLeases()` (offline `|dl` untouched).
+  Playback-policy/endpoint-only changes keep old contexts isolated under
+  their own keys (no reset/abort of playing old source).
 - `SmartTubeAuthProbe` — OAuth **device-code** sign-in (entry `DeviceQrLoginPage`).
 - Cookie WebView login is entry-owned (`WebViewLoginPage`); this module stores credentials.
 - **Expiry detection / repair**:
@@ -571,8 +621,13 @@ Fine-grained toggles: useAuthForUserData, useAuthForPlayback, master authEnabled
   `n` decoded by the family matching the STS on `/player` — a cross-family
   decode yields a well-formed but wrong `n` that 403s on the media request.
   `requireVariantFamily` therefore rejects a variant whose family disagrees
-  with the STS. The remote PipePipe API decodes with its own default family,
-  so it is not a safe substitute for a mismatched local variant.
+  with the STS. The remote PipePipe API decodes with its own 5-digit default
+  family, so it is never a safe substitute for an 8-digit `tcl` STS:
+  `YoutubeJavaScriptPlayerManager` defers publishing 8-digit STS until local
+  JSVM is confirmed `READY` (and invalidates cached 8-digit metadata on
+  `markFailure`), and `YouTubeExtractor.resolveSignatureTimestamp` drops any
+  8-digit STS whose local JSVM is not `READY` and falls back to remote
+  `PipePipeApiDecoder.getLatestPlayer()` (5-digit family).
 
 ## 9. Logger injection
 - `YTCoreLogger.setSink((level, tag, message) => ...)` is wired in

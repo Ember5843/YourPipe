@@ -446,6 +446,19 @@ function extractTokenFromEndpoint(endpoint: Record<string, Object> | undefined):
   return '';
 }
 
+function extractTokenFromRendererContext(rendererContext: Record<string, Object> | undefined): string {
+  if (!rendererContext) return '';
+  const commandContext = rendererContext['commandContext'] as Record<string, Object>;
+  const onTap = commandContext ? (commandContext['onTap'] as Record<string, Object>) : undefined;
+  if (onTap) {
+    const token = extractTokenFromEndpoint(onTap);
+    if (token.length > 0) {
+      return token;
+    }
+  }
+  return extractTokenFromEndpoint(rendererContext);
+}
+
 function extractChipText(textNode: Object | undefined): string {
   if (!textNode) return '';
   if (typeof textNode === 'string') return textNode.trim();
@@ -456,9 +469,13 @@ function extractChipText(textNode: Object | undefined): string {
   return getTextFromRuns(textNode).trim();
 }
 
-function collectChipEntries(entries: Array<Record<string, Object>> | undefined, out: Array<HomeFeedChip>, seen: Set<string>): void {
+function collectChipEntries(
+  entries: Array<Record<string, Object>> | undefined,
+  out: Array<HomeFeedChip>,
+  seen: Set<string>
+): void {
   if (!entries || entries.length === 0) return;
-  entries.forEach((entry) => {
+  entries.forEach((entry: Record<string, Object>) => {
     const chip = entry['chipCloudChipRenderer'] as Record<string, Object>;
     if (chip) {
       const label = extractChipText(chip['text']);
@@ -467,10 +484,11 @@ function collectChipEntries(entries: Array<Record<string, Object>> | undefined, 
       const token = extractTokenFromEndpoint(chip['navigationEndpoint'] as Record<string, Object>);
       seen.add(label);
       out.push({
+        id: '',
         label,
         continuationToken: token,
         isSelected,
-        searchQuery: label
+        isAllChip: false
       });
       return;
     }
@@ -479,114 +497,190 @@ function collectChipEntries(entries: Array<Record<string, Object>> | undefined, 
       const label = extractChipText(vm['text']);
       if (!label || seen.has(label)) return;
       const isSelected = vm['selected'] === true || vm['isSelected'] === true;
-      const token = extractTokenFromEndpoint(vm['tapCommand'] as Record<string, Object>);
+      let token = extractTokenFromEndpoint(vm['tapCommand'] as Record<string, Object>);
+      if (token.length === 0) {
+        token = extractTokenFromRendererContext(vm['rendererContext'] as Record<string, Object>);
+      }
       seen.add(label);
       out.push({
+        id: '',
         label,
         continuationToken: token,
         isSelected,
-        searchQuery: label
+        isAllChip: false
+      });
+      return;
+    }
+    const listItemVm = entry['listItemViewModel'] as Record<string, Object>;
+    if (listItemVm) {
+      const label = extractChipText(listItemVm['title']) || extractChipText(listItemVm['text']);
+      if (!label || seen.has(label)) return;
+      const isSelected = listItemVm['isSelected'] === true || listItemVm['selected'] === true;
+      let token = extractTokenFromRendererContext(listItemVm['rendererContext'] as Record<string, Object>);
+      if (token.length === 0) {
+        token = extractTokenFromEndpoint(listItemVm['tapCommand'] as Record<string, Object>);
+      }
+      seen.add(label);
+      out.push({
+        id: '',
+        label,
+        continuationToken: token,
+        isSelected,
+        isAllChip: false
       });
     }
   });
 }
 
-function collectShelfTitleChips(node: Record<string, Object> | undefined, out: Array<HomeFeedChip>, seen: Set<string>): void {
-  if (!node) return;
-  const richShelf = node['richShelfRenderer'] as Record<string, Object>;
-  if (richShelf) {
-    const title = extractChipText(richShelf['title']);
-    if (title && title.length <= 18 && title.toLowerCase() !== 'shorts' && !seen.has(title)) {
-      seen.add(title);
-      out.push({ label: title, continuationToken: '', isSelected: false, searchQuery: title });
+function collectChipBarViewModelEntries(
+  chipBarVm: Record<string, Object> | undefined,
+  out: Array<HomeFeedChip>,
+  seen: Set<string>
+): void {
+  if (!chipBarVm) {
+    return;
+  }
+  const chips = chipBarVm['chips'] as Array<Record<string, Object>>;
+  if (!chips || chips.length === 0) {
+    return;
+  }
+  // SmartTube BrowseHelper.kt parity: dropdown chip may embed listViewModel.listItems in showSheetCommand.
+  const firstChipVm = chips[0]['chipViewModel'] as Record<string, Object>;
+  const firstTap = firstChipVm ? (firstChipVm['tapCommand'] as Record<string, Object>) : undefined;
+  const innerCmd = firstTap ? (firstTap['innertubeCommand'] as Record<string, Object>) : undefined;
+  const showSheet = innerCmd ? (innerCmd['showSheetCommand'] as Record<string, Object>) : undefined;
+  const panelStrategy = showSheet ? (showSheet['panelLoadingStrategy'] as Record<string, Object>) : undefined;
+  const inlineContent = panelStrategy ? (panelStrategy['inlineContent'] as Record<string, Object>) : undefined;
+  const sheetVm = inlineContent ? (inlineContent['sheetViewModel'] as Record<string, Object>) : undefined;
+  const sheetContent = sheetVm ? (sheetVm['content'] as Record<string, Object>) : undefined;
+  const listVm = sheetContent ? (sheetContent['listViewModel'] as Record<string, Object>) : undefined;
+  const listItems = listVm ? (listVm['listItems'] as Array<Record<string, Object>>) : undefined;
+  if (listItems && listItems.length > 0) {
+    const beforeCount = out.length;
+    collectChipEntries(listItems, out, seen);
+    if (out.length > beforeCount) {
+      return;
     }
   }
-  const shelf = node['shelfRenderer'] as Record<string, Object>;
-  if (shelf) {
-    let title = extractChipText(shelf['title']);
-    if (!title) {
-      const headerRenderer = shelf['headerRenderer'] as Record<string, Object>;
-      const shelfHeader = headerRenderer ? (headerRenderer['shelfHeaderRenderer'] as Record<string, Object>) : undefined;
-      if (shelfHeader) {
-        title = extractChipText(shelfHeader['title']);
-      }
-    }
-    if (title && title.length <= 18 && title.toLowerCase() !== 'shorts' && !seen.has(title)) {
-      seen.add(title);
-      out.push({ label: title, continuationToken: '', isSelected: false, searchQuery: title });
-    }
+  collectChipEntries(chips, out, seen);
+}
+
+function collectChipsFromHeaderContainer(
+  header: Record<string, Object> | undefined,
+  out: Array<HomeFeedChip>,
+  seen: Set<string>
+): void {
+  if (!header) {
+    return;
   }
-  const richSection = node['richSectionRenderer'] as Record<string, Object>;
-  if (richSection && richSection['content']) {
-    collectShelfTitleChips(richSection['content'] as Record<string, Object>, out, seen);
+  const chipBar = header['feedFilterChipBarRenderer'] as Record<string, Object>;
+  if (chipBar) {
+    collectChipEntries(chipBar['contents'] as Array<Record<string, Object>>, out, seen);
   }
-  const itemSection = node['itemSectionRenderer'] as Record<string, Object>;
-  if (itemSection) {
-    const contents = itemSection['contents'] as Array<Record<string, Object>>;
-    if (contents) {
-      contents.forEach((c) => collectShelfTitleChips(c, out, seen));
-    }
+  const chipBarVm = header['chipBarViewModel'] as Record<string, Object>;
+  if (chipBarVm) {
+    collectChipBarViewModelEntries(chipBarVm, out, seen);
+  }
+  const chipCloud = header['chipCloudRenderer'] as Record<string, Object>;
+  if (chipCloud) {
+    collectChipEntries(chipCloud['chips'] as Array<Record<string, Object>>, out, seen);
   }
 }
 
 /**
- * Extract home feed filter chips and shelf category titles from browse response.
+ * Filter raw server-returned filter chips:
+ * - Keep index-0 chip when isSelected (or when it carries a reload token), marked isAllChip: true.
+ * - Require non-empty continuationToken for all non-All chips.
+ * - Return [] if fewer than 2 valid chips remain.
+ */
+export function normalizeServerHomeChips(rawChips: Array<HomeFeedChip>): Array<HomeFeedChip> {
+  if (rawChips.length === 0) {
+    return [];
+  }
+  const valid: Array<HomeFeedChip> = [];
+  for (let i = 0; i < rawChips.length; i++) {
+    const chip = rawChips[i];
+    const label = chip.label.trim();
+    if (label.length === 0) {
+      continue;
+    }
+    const token = chip.continuationToken.trim();
+    if (i === 0) {
+      if (!chip.isSelected && token.length === 0) {
+        continue;
+      }
+      const id = token.length > 0 ? `0_${token.substring(0, 16)}` : `0_${label}`;
+      valid.push({
+        id,
+        label,
+        continuationToken: token,
+        isSelected: chip.isSelected,
+        isAllChip: true
+      });
+    } else {
+      if (token.length === 0) {
+        continue;
+      }
+      const id = `${valid.length}_${token.substring(0, 16)}`;
+      valid.push({
+        id,
+        label,
+        continuationToken: token,
+        isSelected: chip.isSelected,
+        isAllChip: false
+      });
+    }
+  }
+  if (valid.length < 2) {
+    return [];
+  }
+  return valid;
+}
+
+/**
+ * Extract real home feed filter chips from browse response headers/subMenus.
  */
 export function getHomeFeedChipsFromTabContent(
   tabContent: Record<string, Object> | undefined,
   response?: Record<string, Object>
 ): Array<HomeFeedChip> {
-  const chips: Array<HomeFeedChip> = [];
+  const rawChips: Array<HomeFeedChip> = [];
   const seen = new Set<string>();
 
   if (tabContent) {
     const richGrid = tabContent['richGridRenderer'] as Record<string, Object>;
     const header = richGrid ? (richGrid['header'] as Record<string, Object>) : undefined;
-    const chipBar = header ? (header['feedFilterChipBarRenderer'] as Record<string, Object>) : undefined;
-    if (chipBar) {
-      collectChipEntries(chipBar['contents'] as Array<Record<string, Object>>, chips, seen);
-    }
-    const chipCloud = header ? (header['chipCloudRenderer'] as Record<string, Object>) : undefined;
-    if (chipCloud) {
-      collectChipEntries(chipCloud['chips'] as Array<Record<string, Object>>, chips, seen);
-    }
+    collectChipsFromHeaderContainer(header, rawChips, seen);
 
     const sectionList = tabContent['sectionListRenderer'] as Record<string, Object>;
     const subMenu = sectionList ? (sectionList['subMenu'] as Record<string, Object>) : undefined;
-    const subChipBar = subMenu ? (subMenu['feedFilterChipBarRenderer'] as Record<string, Object>) : undefined;
-    if (subChipBar) {
-      collectChipEntries(subChipBar['contents'] as Array<Record<string, Object>>, chips, seen);
-    }
+    collectChipsFromHeaderContainer(subMenu, rawChips, seen);
   }
 
   if (response) {
     const rootHeader = response['header'] as Record<string, Object>;
-    if (rootHeader) {
-      const rootChipBar = rootHeader['feedFilterChipBarRenderer'] as Record<string, Object>;
-      if (rootChipBar) {
-        collectChipEntries(rootChipBar['contents'] as Array<Record<string, Object>>, chips, seen);
-      }
-      const rootChipCloud = rootHeader['chipCloudRenderer'] as Record<string, Object>;
-      if (rootChipCloud) {
-        collectChipEntries(rootChipCloud['chips'] as Array<Record<string, Object>>, chips, seen);
-      }
-    }
+    collectChipsFromHeaderContainer(rootHeader, rawChips, seen);
   }
 
-  if (tabContent) {
-    const richGrid = tabContent['richGridRenderer'] as Record<string, Object>;
-    const richContents = richGrid ? (richGrid['contents'] as Array<Record<string, Object>>) : undefined;
-    if (richContents) {
-      richContents.forEach((c) => collectShelfTitleChips(c, chips, seen));
-    }
-    const sectionList = tabContent['sectionListRenderer'] as Record<string, Object>;
-    const sectionContents = sectionList ? (sectionList['contents'] as Array<Record<string, Object>>) : undefined;
-    if (sectionContents) {
-      sectionContents.forEach((c) => collectShelfTitleChips(c, chips, seen));
-    }
-  }
+  return normalizeServerHomeChips(rawChips);
+}
 
-  return chips;
+/**
+ * Extract refreshed home feed filter chips from RELOAD_CONTINUATION_SLOT_HEADER continuationItems.
+ */
+export function getHomeFeedChipsFromContinuationNodes(
+  nodes: Array<Record<string, Object>> | undefined
+): Array<HomeFeedChip> {
+  if (!nodes || nodes.length === 0) {
+    return [];
+  }
+  const rawChips: Array<HomeFeedChip> = [];
+  const seen = new Set<string>();
+  nodes.forEach((node: Record<string, Object>) => {
+    collectChipsFromHeaderContainer(node, rawChips, seen);
+  });
+  collectChipEntries(nodes, rawChips, seen);
+  return normalizeServerHomeChips(rawChips);
 }
 
 /**

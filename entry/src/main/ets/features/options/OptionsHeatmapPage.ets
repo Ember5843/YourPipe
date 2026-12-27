@@ -20,17 +20,11 @@ export struct OptionsHeatmapPage {
 
   build() {
     List({ space: 6 }) {
-      ListItem() {
-        Text($r('app.string.yt_exp_hm_desc'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
-          .padding({ left: 16, right: 16, top: 4, bottom: 8 })
-      }
-
-      ListItem() {
-        Column() {
+      ListItemGroup() {
+        ListItem() {
           PlaybackToggleRow({
             title: $r('app.string.yt_exp_hm_title'),
+            subtitle: $r('app.string.yt_exp_hm_desc'),
             isOn: this.cfg.heatmapPluginEnabled,
             themeColor: this.themePrimary,
             transparentBackground: true,
@@ -42,21 +36,18 @@ export struct OptionsHeatmapPage {
             }
           })
         }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
       }
-      .padding({ left: 16, right: 16 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(SECTION_CARD_RADIUS)
+      .clip(true)
 
       if (this.cfg.heatmapPluginEnabled) {
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_hm_title') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_hm_show_graph'),
               subtitle: $r('app.string.yt_exp_hm_show_graph_desc'),
@@ -69,7 +60,9 @@ export struct OptionsHeatmapPage {
                 });
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_hm_jump_ahead'),
               subtitle: $r('app.string.yt_exp_hm_jump_ahead_desc'),
@@ -83,25 +76,21 @@ export struct OptionsHeatmapPage {
               }
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
       }
 
       ListItem() {
-        Text($r('app.string.yt_exp_hm_footer'))
-          .fontSize(11)
-          .fontColor($r('app.color.yourtube_text_disabled'))
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .padding({ left: 24, right: 24, top: 16, bottom: 24 })
+        Column().height(24)
       }
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .edgeEffect(EdgeEffect.Spring)
+    .scrollBar(BarState.Off)
   }
 }

@@ -102,7 +102,7 @@ export struct VideoDetails {
           '',
           this.item.channelAvatarUrl || '',
           '',
-          '#CCCCCC'
+          ''
         )
   @State channelInfoError: ResourceStr | null = null;
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
@@ -278,14 +278,19 @@ export struct VideoDetails {
     this.startSleepTimerUiUpdates();
 
     if (this.getEffectiveDesc().length === 0) {
-      this.descSkeletonTimer = setInterval(() => {
-        if (this.getEffectiveDesc().length > 0) {
-          clearInterval(this.descSkeletonTimer);
-          this.descSkeletonTimer = -1;
-          return;
-        }
-        this.descSkeletonOpacity = this.descSkeletonOpacity === 0.3 ? 0.7 : 0.3;
-      }, 800);
+      if (this.uiConfig.isAnimation) {
+        this.descSkeletonTimer = setInterval(() => {
+          if (this.getEffectiveDesc().length > 0 || !this.uiConfig.isAnimation) {
+            clearInterval(this.descSkeletonTimer);
+            this.descSkeletonTimer = -1;
+            this.descSkeletonOpacity = 0.5;
+            return;
+          }
+          this.descSkeletonOpacity = this.descSkeletonOpacity === 0.3 ? 0.7 : 0.3;
+        }, 800);
+      } else {
+        this.descSkeletonOpacity = 0.5;
+      }
     }
   }
 
@@ -487,7 +492,7 @@ export struct VideoDetails {
       '',
       effectiveAvatarUrl,
       '',
-      '#CCCCCC'
+      ''
     );
 
     if (!effectiveChannelId) {
@@ -505,7 +510,7 @@ export struct VideoDetails {
         cached.videoCountText || '',
         cached.avatarUrl || effectiveAvatarUrl,
         cached.description || '',
-        '#CCCCCC'
+        ''
       );
       return;
     }
@@ -598,7 +603,7 @@ export struct VideoDetails {
           profile.videoCountText || '',
           profile.avatarUrl || avatarUrl,
           profile.description || '',
-          '#CCCCCC'
+          ''
         );
         this.channelInfoError = null;
         const cacheEntry: CachedChannelProfile = {
@@ -779,6 +784,7 @@ export struct VideoDetails {
       : $r('sys.color.comp_background_tertiary'))
     .borderRadius(19)
     .padding({ left: 14, right: 14 })
+    .hoverEffect(HoverEffect.Highlight)
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
     .onClick(() => { this.toggleCurrentChannelSponsorWhitelist(); })
   }
@@ -807,6 +813,7 @@ export struct VideoDetails {
       : $r('sys.color.comp_background_tertiary'))
     .borderRadius(19)
     .padding({ left: 14, right: 14 })
+    .hoverEffect(HoverEffect.Highlight)
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
     .onClick(() => { this.toggleAudioOnlyMode(); })
   }
@@ -837,6 +844,7 @@ export struct VideoDetails {
       : $r('sys.color.comp_background_tertiary'))
     .borderRadius(19)
     .padding({ left: 14, right: 14 })
+    .hoverEffect(HoverEffect.Highlight)
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
     .onClick(() => { this.openSleepTimerPicker(); })
   }
@@ -858,6 +866,7 @@ export struct VideoDetails {
     .backgroundColor($r('sys.color.comp_background_tertiary'))
     .borderRadius(19)
     .padding({ left: 14, right: 14 })
+    .hoverEffect(HoverEffect.Highlight)
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
     .onClick(() => { action(); })
   }
@@ -886,7 +895,7 @@ export struct VideoDetails {
           }
 
           Text(this.displayTitle())
-            .fontSize($r('app.float.font_size_18'))
+            .fontSize($r('sys.float.Title_S'))
             .fontColor($r('app.color.yourtube_text_primary'))
             .maxLines(this.isTitleExpanded ? undefined : 2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -900,7 +909,15 @@ export struct VideoDetails {
               .margin({ top: 4 })
           }
         }
-        .onClick(() => { this.isTitleExpanded = !this.isTitleExpanded; })
+        .onClick(() => {
+          if (this.uiConfig.isAnimation) {
+            this.getUIContext().animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+              this.isTitleExpanded = !this.isTitleExpanded;
+            });
+          } else {
+            this.isTitleExpanded = !this.isTitleExpanded;
+          }
+        })
         .alignItems(HorizontalAlign.Start)
 
         // ── 统计信息：观看 / 发布时间 / 点赞 / 点踩 ──
@@ -999,7 +1016,7 @@ export struct VideoDetails {
             .fontSize(13)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.themePrimary)
-            .backgroundColor($r('app.color.yourtube_player_control_bg'))
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
             .padding({ left: 12, right: 12 })
             .onClick(() => { this.cancelActiveSleepTimer(); })
         }
@@ -1026,7 +1043,7 @@ export struct VideoDetails {
       Row({ space: 12 }) {
         Button($r('app.string.yt_action_cancel'))
           .layoutWeight(1)
-          .backgroundColor($r('app.color.yourtube_player_control_bg'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .fontColor($r('app.color.yourtube_text_primary'))
           .onClick(() => {
             this.closeSheet();
@@ -1125,9 +1142,9 @@ export struct VideoDetails {
         if (this.vm.videoWidth > 0) {
           Divider().color($r('app.color.yourtube_divider')).margin({ top: 8, bottom: 8 })
           Text($r('app.string.yt_stream_video'))
-            .fontSize(13)
+            .fontSize($r('sys.float.Subtitle_S'))
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.yourtube_text_secondary'))
+            .fontColor($r('sys.color.font_secondary'))
             .margin({ bottom: 6 })
           StreamInfoRow({ label: $r('app.string.yt_stream_resolution'), value: `${this.vm.videoWidth} × ${this.vm.videoHeight}` })
           if (this.vm.videoCodec.length > 0) {
@@ -1149,9 +1166,9 @@ export struct VideoDetails {
         if (this.vm.audioCodec.length > 0 || this.vm.audioSampleRate > 0) {
           Divider().color($r('app.color.yourtube_divider')).margin({ top: 8, bottom: 8 })
           Text($r('app.string.yt_stream_audio'))
-            .fontSize(13)
+            .fontSize($r('sys.float.Subtitle_S'))
             .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.yourtube_text_secondary'))
+            .fontColor($r('sys.color.font_secondary'))
             .margin({ bottom: 6 })
           if (this.vm.audioCodec.length > 0) {
             StreamInfoRow({ label: $r('app.string.yt_stream_codec'), value: this.vm.audioCodec })
@@ -1176,9 +1193,9 @@ export struct VideoDetails {
         // ── 播放统计（Stats for Nerds 风格实时数据）──
         Divider().color($r('app.color.yourtube_divider')).margin({ top: 8, bottom: 8 })
         Text($r('app.string.yt_stream_stats_title'))
-          .fontSize(13)
+          .fontSize($r('sys.float.Subtitle_S'))
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.yourtube_text_secondary'))
+          .fontColor($r('sys.color.font_secondary'))
           .margin({ bottom: 6 })
         StreamInfoRow({ label: $r('app.string.yt_stats_conn_speed'), value: formatSpeedBps(this.currentStatsSpeed()) })
         StatsBarGraph({
@@ -1268,18 +1285,18 @@ export struct VideoDetails {
         .margin({ bottom: 14 })
     } else if (!this.streams || this.streams.length === 0) {
       Column({ space: 8 }) {
-        Row().width('100%').height(14).borderRadius(2)
-          .backgroundColor($r('app.color.yourtube_player_info_bg'))
-          .opacity(this.descSkeletonOpacity)
-          .animation({ duration: 400, curve: Curve.EaseInOut })
-        Row().width('92%').height(14).borderRadius(2)
-          .backgroundColor($r('app.color.yourtube_player_info_bg'))
-          .opacity(this.descSkeletonOpacity)
-          .animation({ duration: 400, curve: Curve.EaseInOut })
-        Row().width('60%').height(14).borderRadius(2)
-          .backgroundColor($r('app.color.yourtube_player_info_bg'))
-          .opacity(this.descSkeletonOpacity)
-          .animation({ duration: 400, curve: Curve.EaseInOut })
+        Row().width('100%').height(14).borderRadius(6)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .opacity(this.uiConfig.isAnimation ? this.descSkeletonOpacity : 0.5)
+          .animation(this.uiConfig.isAnimation ? { duration: 400, curve: Curve.EaseInOut } : { duration: 0 })
+        Row().width('92%').height(14).borderRadius(6)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .opacity(this.uiConfig.isAnimation ? this.descSkeletonOpacity : 0.5)
+          .animation(this.uiConfig.isAnimation ? { duration: 400, curve: Curve.EaseInOut } : { duration: 0 })
+        Row().width('60%').height(14).borderRadius(6)
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .opacity(this.uiConfig.isAnimation ? this.descSkeletonOpacity : 0.5)
+          .animation(this.uiConfig.isAnimation ? { duration: 400, curve: Curve.EaseInOut } : { duration: 0 })
       }.width('100%').margin({ top: 8, bottom: 14 })
     }
   }
@@ -1291,9 +1308,10 @@ export struct VideoDetails {
         Text(this.formatTagLabel(tag))
           .fontSize(12)
           .fontColor($r('app.color.yourtube_text_secondary'))
-          .backgroundColor($r('app.color.yourtube_player_info_bg'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
           .borderRadius(12)
           .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .hoverEffect(HoverEffect.Highlight)
           .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
           .onClick(() => { this.openTagSearch(tag); })
       }, (tag: string, index: number) => `${tag}_${index}`)

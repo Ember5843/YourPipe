@@ -216,6 +216,205 @@ export class SubtitleTranslationService {
     }
   }
 
+  /**
+   * tlang 服务端机翻触发 429 或冷却时的自动降级：
+   * 1. 复用 AvPlayerController 完整管线拉取原生源轨（无 tlang=，限流极宽松且共享 LRU + PoToken）；
+   * 2. 命中本地缓存直接注入；未命中则优先翻译当前播放时间点所在批次，每批完成后增量回填，
+   *    1 秒内即可看到译文，后台翻完后落盘缓存；
+   * 3. 即使翻译服务全部失败，仍平滑回退显示原生原文字幕，绝不白屏或反复弹 429 提示。
+   */
+  async translateFallbackForTlang(
+    controller: AvPlayerController,
+    videoId: string,
+    failedTlangUrl: string,
+    tracks: SubtitleTrack[],
+    isSecondary: boolean
+  ): Promise<boolean> {
+    const source = this.pickNativeSourceForTlang(tracks);
+    if (!source) {
+      logger.warn(`tlang fallback: no native source track video=${videoId}`);
+      return false;
+    }
+    const isSlotActive = (): boolean => isSecondary
+      ? controller.vm.secondarySubtitleUrl === failedTlangUrl
+      : controller.vm.currentSubtitleUrl === failedTlangUrl;
+
+    if (!isSlotActive()) {
+      return false;
+    }
+    const sourceCues = await controller.fetchSubtitleTrackCues(source.url);
+    if (sourceCues.length === 0) {
+      logger.warn(`tlang fallback: native source yielded 0 cues video=${videoId} lang=${source.languageCode}`);
+      return false;
+    }
+    if (!isSlotActive()) {
+      return false;
+    }
+
+    const target = this.resolveTargetLangFromTlangUrl(failedTlangUrl);
+    const cfg = LlmTranslateConfig.get().snapshot();
+    const canTranslate = !(cfg.engine === 'llm' && !cfg.isLlmReady())
+      && !(cfg.engine === 'custom' && !cfg.isCustomReady());
+    if (!canTranslate) {
+      logger.info(`tlang fallback: engine=${cfg.engine} unconfigured; showing native cues video=${videoId}`);
+      return controller.applyExternalSubtitleCues(failedTlangUrl, sourceCues, isSecondary, false);
+    }
+
+    const cacheKey = await this.cacheKey(videoId, source.url, target, cfg);
+    const cached = this.memCache.get(cacheKey) ?? await this.readDiskCache(cacheKey);
+    if (cached && cached.length > 0) {
+      const cues: SubtitleCue[] = cached.map((item: CueTranslation): SubtitleCue => ({
+        startMs: item.s,
+        endMs: item.e,
+        text: item.t.length > 0 ? item.t : item.o
+      }));
+      logger.info(`tlang fallback cache hit video=${videoId} cues=${cues.length} target=${target}`);
+      return controller.applyExternalSubtitleCues(failedTlangUrl, cues, isSecondary, true);
+    }
+
+    // 先不阻塞等待全部批次：立刻按当前播放进度优先排序分批翻译，首批完成后立刻上屏。
+    const charBudget = cfg.engine === 'llm' ? LLM_BATCH_CHARS : GTX_BATCH_CHARS;
+    const rawBatches = this.splitBatches(sourceCues, charBudget);
+    const orderedBatches = this.orderBatchesAroundTime(rawBatches, sourceCues, Math.round(controller.vm.currentTime * 1000));
+    const translations: string[] = sourceCues.map((c: SubtitleCue): string => c.text);
+    let failedBatches = 0;
+    let firstApplied = false;
+
+    const buildCurrentCues = (): SubtitleCue[] => sourceCues.map((c: SubtitleCue, i: number): SubtitleCue => ({
+      startMs: c.startMs,
+      endMs: c.endMs,
+      text: translations[i].length > 0 ? translations[i] : c.text
+    }));
+
+    // 先显示原生字幕避免翻译首批期间完全空白（不写缓存，首批译完立即无感替换）
+    controller.applyExternalSubtitleCues(failedTlangUrl, sourceCues, isSecondary, false);
+
+    // 后台并发 2 批执行翻译（不阻塞调用方返回 true）
+    const runBackground = async (): Promise<void> => {
+      let nextIdx = 0;
+      const startedAt = Date.now();
+      const worker = async (): Promise<void> => {
+        while (nextIdx < orderedBatches.length) {
+          if (!isSlotActive()) {
+            return;
+          }
+          const batch = orderedBatches[nextIdx++];
+          const out = await this.translateBatchWithRetry(batch.texts, target);
+          if (!isSlotActive()) {
+            return;
+          }
+          if (out === null) {
+            failedBatches++;
+          } else {
+            for (let i = 0; i < out.length; i++) {
+              const translated = out[i];
+              if (translated && translated.length > 0) {
+                translations[batch.startIndex + i] = translated;
+              }
+            }
+            if (!firstApplied) {
+              firstApplied = true;
+              logger.info(`tlang fallback first batch applied video=${videoId} elapsed=${Date.now() - startedAt}ms`);
+            }
+            controller.applyExternalSubtitleCues(failedTlangUrl, buildCurrentCues(), isSecondary, false);
+          }
+        }
+      };
+      await Promise.all([worker(), worker()]);
+      if (!isSlotActive()) {
+        return;
+      }
+      const finalCues = buildCurrentCues();
+      if (failedBatches === 0) {
+        const merged: CueTranslation[] = sourceCues.map((c: SubtitleCue, i: number): CueTranslation => ({
+          s: c.startMs,
+          e: c.endMs,
+          o: c.text,
+          t: translations[i].length > 0 ? translations[i] : c.text
+        }));
+        this.putMemCache(cacheKey, merged);
+        this.writeDiskCache(cacheKey, merged);
+        controller.applyExternalSubtitleCues(failedTlangUrl, finalCues, isSecondary, true);
+      } else {
+        controller.applyExternalSubtitleCues(failedTlangUrl, finalCues, isSecondary, false);
+      }
+      logger.info(`tlang fallback completed video=${videoId} cues=${finalCues.length} batches=${orderedBatches.length} failed=${failedBatches} elapsed=${Date.now() - startedAt}ms`);
+    };
+    runBackground().catch((e: Error) => {
+      logger.warn(`tlang fallback background translation failed video=${videoId}: ${e.message || e}`);
+    });
+    return true;
+  }
+
+  private pickNativeSourceForTlang(tracks: SubtitleTrack[]): SubtitleTrack | null {
+    const nativeTracks = tracks.filter((t: SubtitleTrack): boolean => !t.isAutoTranslated && t.url.length > 0);
+    if (nativeTracks.length === 0) {
+      return null;
+    }
+    const translatableManual = nativeTracks.find((t: SubtitleTrack): boolean => t.isTranslatable && !t.isAutoGenerated);
+    if (translatableManual) {
+      return translatableManual;
+    }
+    const translatableAny = nativeTracks.find((t: SubtitleTrack): boolean => t.isTranslatable);
+    if (translatableAny) {
+      return translatableAny;
+    }
+    return nativeTracks[0];
+  }
+
+  private resolveTargetLangFromTlangUrl(url: string): string {
+    const m = /[?&]tlang=([^&]+)/i.exec(url);
+    if (m && m[1]) {
+      const raw = decodeURIComponent(m[1]).trim().toLowerCase();
+      if (raw === 'zh-hans' || raw === 'zh-cn') {
+        return 'zh-CN';
+      }
+      if (raw === 'zh-hant' || raw === 'zh-tw') {
+        return 'zh-TW';
+      }
+      if (raw === 'zh-hk') {
+        return 'zh-HK';
+      }
+      if (raw.length > 0) {
+        return raw;
+      }
+    }
+    return TranslationService.subtitleTargetLanguage();
+  }
+
+  private orderBatchesAroundTime(
+    batches: TranslateBatch[],
+    cues: SubtitleCue[],
+    currentMs: number
+  ): TranslateBatch[] {
+    if (batches.length <= 1 || currentMs <= 0) {
+      return batches;
+    }
+    let anchorBatch = 0;
+    for (let i = 0; i < batches.length; i++) {
+      const b = batches[i];
+      const firstCue = cues[b.startIndex];
+      const lastCue = cues[Math.min(cues.length - 1, b.startIndex + b.texts.length - 1)];
+      if (currentMs >= firstCue.startMs && currentMs <= lastCue.endMs) {
+        anchorBatch = i;
+        break;
+      }
+      if (firstCue.startMs > currentMs) {
+        anchorBatch = Math.max(0, i - 1);
+        break;
+      }
+      anchorBatch = i;
+    }
+    const ordered: TranslateBatch[] = [];
+    for (let i = anchorBatch; i < batches.length; i++) {
+      ordered.push(batches[i]);
+    }
+    for (let i = 0; i < anchorBatch; i++) {
+      ordered.push(batches[i]);
+    }
+    return ordered;
+  }
+
   /** 清数据接线：删除磁盘缓存目录 + 内存缓存。 */
   static clearPersistentCache(): void {
     SubtitleTranslationService.getInstance().memCache.clear();
@@ -410,7 +609,10 @@ export class SubtitleTranslationService {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
         header: {
-          'User-Agent': 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36',
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+          'Accept': 'application/json, text/vtt, text/plain, */*',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Origin': 'https://www.youtube.com',
           'Referer': 'https://www.youtube.com/'
         },
         connectTimeout: 8000,

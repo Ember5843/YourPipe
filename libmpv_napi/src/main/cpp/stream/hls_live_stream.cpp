@@ -73,6 +73,23 @@ HlsLiveStream::~HlsLiveStream()
     Close();
 }
 
+void HlsLiveStream::SetErrorCategory(StreamErrorCategory category)
+{
+    if (counters_) {
+        counters_->errorCategory.store(static_cast<int32_t>(category));
+    }
+}
+
+void HlsLiveStream::SetErrorCategoryIfNone(StreamErrorCategory category)
+{
+    if (!counters_) {
+        return;
+    }
+    int32_t expected = 0;
+    counters_->errorCategory.compare_exchange_strong(
+        expected, static_cast<int32_t>(category));
+}
+
 std::string HlsLiveStream::ResolveUrl(const std::string& baseUrl, const std::string& rel)
 {
     if (rel.empty()) return "";
@@ -372,6 +389,13 @@ bool HlsLiveStream::Open()
             return false;
         }
         if (lastCode == 403 || lastCode == 404 || lastCode == 410 || status == HttpFetchStatus::HTTP_PROXY_AUTH) {
+            if (lastCode == 403 || lastCode == 410) {
+                SetErrorCategory(StreamErrorCategory::URL_EXPIRED);
+            } else if (status == HttpFetchStatus::HTTP_PROXY_AUTH) {
+                SetErrorCategory(StreamErrorCategory::PROXY_AUTH);
+            } else {
+                SetErrorCategory(StreamErrorCategory::SOURCE);
+            }
             OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                          "Open: playlist fatal http=%{public}d itag=%{public}d", lastCode, spec_.itag);
             return false;
@@ -388,6 +412,9 @@ bool HlsLiveStream::Open()
     }
 
     if (!ok || cancelled_.load() || closed_.load()) {
+        if (!ok) {
+            SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
+        }
         OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                      "Open: initial playlist fetch failed itag=%{public}d http=%{public}d", spec_.itag, lastCode);
         return false;
@@ -483,6 +510,11 @@ void HlsLiveStream::PlaylistLoop()
 
         std::lock_guard<std::mutex> lock(mutex_);
         if (httpCode == 403 || status == HttpFetchStatus::HTTP_PROXY_AUTH) {
+            if (httpCode == 403) {
+                SetErrorCategory(StreamErrorCategory::URL_EXPIRED);
+            } else {
+                SetErrorCategory(StreamErrorCategory::PROXY_AUTH);
+            }
             OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                          "PlaylistLoop fatal http=%{public}d itag=%{public}d", httpCode, spec_.itag);
             fatalError_ = true;
@@ -497,6 +529,7 @@ void HlsLiveStream::PlaylistLoop()
                      "PlaylistLoop refresh failed itag=%{public}d http=%{public}d fail=%{public}d/%{public}d",
                      spec_.itag, httpCode, consecutivePlaylistFailures_, kMaxPlaylistFailures);
         if (consecutivePlaylistFailures_ >= kMaxPlaylistFailures) {
+            SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
             fatalError_ = true;
             cv_.notify_all();
             break;
@@ -623,6 +656,11 @@ void HlsLiveStream::WorkerLoop(int /*workerId*/)
             }
 
             if (res.httpCode == 403 || res.status == HttpFetchStatus::HTTP_PROXY_AUTH) {
+                if (res.httpCode == 403) {
+                    SetErrorCategory(StreamErrorCategory::URL_EXPIRED);
+                } else {
+                    SetErrorCategory(StreamErrorCategory::PROXY_AUTH);
+                }
                 entry.state = SegState::FAILED;
                 entry.fatalAuth = true;
                 fatalError_ = true;
@@ -788,6 +826,7 @@ int64_t HlsLiveStream::ReadAt(int64_t /*offset*/, uint8_t* dst, size_t size)
 
                 ++consecutiveSegSkips_;
                 if (consecutiveSegSkips_ >= kMaxConsecutiveSegSkips) {
+                    SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
                     OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                                  "ReadAt aborting itag=%{public}d: %{public}d consecutive segment failures",
                                  spec_.itag, consecutiveSegSkips_);
@@ -809,6 +848,7 @@ int64_t HlsLiveStream::ReadAt(int64_t /*offset*/, uint8_t* dst, size_t size)
                 return 0; // clean live broadcast EOF
             }
             if (fatalError_) {
+                SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
                 return -1;
             }
             if (earliestPlaylistSeq_ > 0 && nextReadSeq_ < earliestPlaylistSeq_) {
@@ -825,9 +865,11 @@ int64_t HlsLiveStream::ReadAt(int64_t /*offset*/, uint8_t* dst, size_t size)
         }
 
         if (fatalError_) {
+            SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
             return -1;
         }
         if (SteadyNowUs() - waitStartUs >= kReadStallTimeoutUs) {
+            SetErrorCategoryIfNone(StreamErrorCategory::NETWORK);
             OH_LOG_Print(LOG_APP, LOG_WARN, kLogDomain, kLogTag,
                          "ReadAt stall timeout itag=%{public}d nextSeq=%{public}lld latest=%{public}lld",
                          spec_.itag,

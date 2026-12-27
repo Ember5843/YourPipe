@@ -54,6 +54,15 @@ export class YoutubePlayerClientConfig {
   }
 
   /**
+   * Non-transient client of the current auth state (ignores one-shot extraction
+   * fallback override). Context isolation keys / prefetch partitions use this so
+   * a temporary fallback never creates a ghost auth context or orphans caches.
+   */
+  static getBaseYoutubePlayerClient(): YoutubePlayerClientKey {
+    return YoutubePlayerClientConfig.selected;
+  }
+
+  /**
    * One-shot extraction override (entry's SABR → tv_downgraded endpoint
    * fallback). The override applies to the next extraction only and never
    * changes the configured per-state client, so the user's setting stays the

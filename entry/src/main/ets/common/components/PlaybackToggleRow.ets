@@ -1,4 +1,5 @@
 import { HelpBubbleContent } from './HelpBubbleContent';
+import { SECTION_CARD_RADIUS } from './MediaCardTokens';
 
 @Component
 export struct PlaybackToggleRow {
@@ -89,7 +90,7 @@ export struct PlaybackToggleRow {
       Column() {
         Row({ space: 6 }) {
           Text(this.title)
-            .fontSize(15)
+            .fontSize($r('sys.float.Body_L'))
             .fontWeight(FontWeight.Medium)
             .fontColor($r('sys.color.font_primary'))
             .constraintSize({ maxWidth: '88%' })
@@ -121,7 +122,7 @@ export struct PlaybackToggleRow {
 
         if (!(typeof this.subtitle === 'string' && this.subtitle.length === 0)) {
           Text(this.subtitle)
-            .fontSize(12)
+            .fontSize($r('sys.float.Body_S'))
             .fontColor($r('sys.color.font_secondary'))
             .margin({ top: 3 })
         }
@@ -143,7 +144,8 @@ export struct PlaybackToggleRow {
     .width('100%')
     .constraintSize({ minHeight: 56 })
     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-    .borderRadius(this.transparentBackground ? 0 : 16)
+    .borderRadius(this.transparentBackground ? 0 : SECTION_CARD_RADIUS)
     .backgroundColor(this.transparentBackground ? Color.Transparent : $r('sys.color.comp_background_list_card'))
+    .hoverEffect(HoverEffect.Highlight)
   }
 }

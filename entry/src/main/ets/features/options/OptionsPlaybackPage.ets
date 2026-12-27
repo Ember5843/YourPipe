@@ -134,7 +134,6 @@ export struct OptionsPlaybackPage {
               title: $r('app.string.yt_setting_default_quality'),
               options: this.getQualityOptions(),
               selectedIndex: VIDEO_QUALITY_CAP_LABELS.indexOf(this.playbackConfig.defaultQuality),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const cap = VIDEO_QUALITY_CAP_LABELS[index];
@@ -146,7 +145,6 @@ export struct OptionsPlaybackPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_playback_auto_play_next'),
-              subtitle: $r('app.string.yt_playback_auto_play_next_subtitle'),
               isOn: this.playbackConfig.autoPlayNext,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -159,7 +157,7 @@ export struct OptionsPlaybackPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_audio_enhance') })
@@ -188,23 +186,23 @@ export struct OptionsPlaybackPage {
               Row({ space: 12 }) {
                 Column() {
                   Text($r('app.string.yt_playback_audio_delay'))
-                    .fontSize(15)
+                    .fontSize($r('sys.float.Body_L'))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.yourtube_text_primary'))
+                    .fontColor($r('sys.color.font_primary'))
                   Text($r('app.string.yt_playback_audio_delay_subtitle'))
-                    .fontSize(12)
-                    .fontColor($r('app.color.yourtube_text_quaternary'))
+                    .fontSize($r('sys.float.Body_S'))
+                    .fontColor($r('sys.color.font_secondary'))
                     .margin({ top: 3 })
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
                 Text(getAudioDelayDisplay(this.playbackConfig.audioDelayMs))
-                  .fontSize(14)
+                  .fontSize($r('sys.float.Body_M'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.playbackConfig.audioDelayMs !== 0
                     ? this.params.themeColor
-                    : $r('app.color.yourtube_text_secondary'))
+                    : $r('sys.color.font_secondary'))
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
@@ -265,7 +263,7 @@ export struct OptionsPlaybackPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_playback_stream_endpoint') })
@@ -283,7 +281,6 @@ export struct OptionsPlaybackPage {
               },
               options: this.getGuestPlayerClientOptions(),
               selectedIndex: GUEST_PLAYER_CLIENT_LABELS.indexOf(this.playbackConfig.guestPlayerClient),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const client = GUEST_PLAYER_CLIENT_LABELS[index];
@@ -303,7 +300,6 @@ export struct OptionsPlaybackPage {
               },
               options: this.getAuthPlayerClientOptions(),
               selectedIndex: AUTH_PLAYER_CLIENT_LABELS.indexOf(this.playbackConfig.authPlayerClient),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const client = AUTH_PLAYER_CLIENT_LABELS[index];
@@ -316,7 +312,7 @@ export struct OptionsPlaybackPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         if (PiPManager.getInstance().isPiPSupported()) {
           ListItem() {
@@ -354,7 +350,6 @@ export struct OptionsPlaybackPage {
               title: $r('app.string.yt_download_concurrent_tasks'),
               options: this.getConcurrencyOptions(),
               selectedIndex: DOWNLOAD_CONCURRENCY_VALUES.indexOf(this.uiConfig.maxConcurrentDownloads || 1),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const value = DOWNLOAD_CONCURRENCY_VALUES[index] || 1;
@@ -369,7 +364,6 @@ export struct OptionsPlaybackPage {
               options: this.getTimeoutOptions(),
               selectedIndex: Math.max(0, DOWNLOAD_TIMEOUT_VALUES.indexOf(
                 this.uiConfig.downloadTimeoutMinutes ?? 30)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const value = DOWNLOAD_TIMEOUT_VALUES[index] ?? 30;
@@ -381,6 +375,7 @@ export struct OptionsPlaybackPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           Column().height(24)

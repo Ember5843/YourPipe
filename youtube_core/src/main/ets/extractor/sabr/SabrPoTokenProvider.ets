@@ -2,26 +2,34 @@ import { YoutubeSabrInfo } from './YoutubeSabrInfo';
 import { YoutubeSabrStreamState } from './YoutubeSabrStreamState';
 
 /**
- * Optional PO token source for protected SABR responses.
- * Provider may return null; session continues without hard-fail until protection boundary.
+ * PoToken source for the SABR/UMP rail, injected from entry.
+ *
+ * Every call is scoped to the session's own auth context: `info.authContextKey`
+ * (see SabrAuthContext) decides WHICH minter / identity / token cache the
+ * provider may use. A session must never receive a token minted under another
+ * credential state — the server answers that with attestation required.
+ *
+ * PipePipe `fix/sabr-status-recovery` removed the force-refresh overload: the
+ * session never re-mints on its own any more. Replacing a refused token is the
+ * coordinator's decision (mediaservice), through {@link mintFreshPoToken}.
  */
 export interface SabrPoTokenProvider {
+  /** Cached/first token for this context + video (applied only when none is set). */
   getPoToken(
     info: YoutubeSabrInfo,
-    streamState: YoutubeSabrStreamState,
-    forceRefresh: boolean
+    streamState: YoutubeSabrStreamState
   ): Promise<Uint8Array | undefined>;
 
   /**
-   * ROTATE_IDENTITY: drop every token minted against the current session
-   * identity (and the identity pin itself) so the next mint runs on the
-   * re-probed visitorData. Returns true when the invalidation took effect.
+   * PipePipe `SabrAttestationRetryHandler.prepareRetry`: the server refused
+   * `rejectedToken`. Tokens minted by the minter that produced it are refused
+   * as well, so invalidate THAT generation (scoped to this session's auth
+   * context, never another one) and mint a fresh token. The coordinator then
+   * calls `session.resetProtocolState()` + `session.setPoToken(fresh)`.
    */
-  invalidatePoTokenIdentity?(info: YoutubeSabrInfo): Promise<boolean>;
-
-  /**
-   * Invalidate only the minter generation that produced the rejected [token]
-   * (PipePipe SabrAttestationRetryHandler tokenGeneration isolation).
-   */
-  invalidateRejectedToken?(token: Uint8Array, videoId: string): boolean;
+  mintFreshPoToken?(
+    info: YoutubeSabrInfo,
+    streamState: YoutubeSabrStreamState,
+    rejectedToken: Uint8Array
+  ): Promise<Uint8Array | undefined>;
 }

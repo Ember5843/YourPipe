@@ -232,7 +232,6 @@ export struct OptionsSubtitlePage {
               title: $r('app.string.yt_setting_subtitle_size'),
               options: this.getSubtitleFontScaleOptions(),
               selectedIndex: Math.max(0, SUBTITLE_FONT_SCALE_LABELS.indexOf(this.playbackConfig.subtitleFontScale)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const v = SUBTITLE_FONT_SCALE_LABELS[index];
@@ -248,7 +247,6 @@ export struct OptionsSubtitlePage {
               title: $r('app.string.yt_setting_subtitle_bottom_margin'),
               options: this.getSubtitleBottomMarginOptions(),
               selectedIndex: Math.max(0, SUBTITLE_BOTTOM_MARGIN_LABELS.indexOf(this.playbackConfig.subtitleBottomMarginVp)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const v = SUBTITLE_BOTTOM_MARGIN_LABELS[index];
@@ -264,7 +262,6 @@ export struct OptionsSubtitlePage {
               title: $r('app.string.yt_setting_subtitle_color'),
               options: this.getSubtitleFontColorOptions(),
               selectedIndex: Math.max(0, SUBTITLE_FONT_COLOR_LABELS.indexOf(this.playbackConfig.subtitleFontColor)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const v = SUBTITLE_FONT_COLOR_LABELS[index];
@@ -280,7 +277,6 @@ export struct OptionsSubtitlePage {
               title: $r('app.string.yt_setting_subtitle_edge_style'),
               options: this.getSubtitleEdgeStyleOptions(),
               selectedIndex: Math.max(0, SUBTITLE_EDGE_STYLE_LABELS.indexOf(this.playbackConfig.subtitleEdgeStyle)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const v = SUBTITLE_EDGE_STYLE_LABELS[index];
@@ -294,7 +290,6 @@ export struct OptionsSubtitlePage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_setting_subtitle_bold'),
-              subtitle: $r('app.string.yt_setting_subtitle_bold_subtitle'),
               isOn: this.playbackConfig.subtitleBold,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -312,7 +307,6 @@ export struct OptionsSubtitlePage {
               options: this.getSubtitleBgOpacityOptions(),
               selectedIndex: Math.max(0, SUBTITLE_BG_OPACITY_VALUES.indexOf(
                 normalizeSubtitleBgOpacity(this.playbackConfig.subtitleBgOpacity))),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const v = SUBTITLE_BG_OPACITY_VALUES[index];
@@ -329,23 +323,23 @@ export struct OptionsSubtitlePage {
               Row({ space: 12 }) {
                 Column() {
                   Text($r('app.string.yt_setting_subtitle_offset'))
-                    .fontSize(15)
+                    .fontSize($r('sys.float.Body_L'))
                     .fontWeight(FontWeight.Medium)
-                    .fontColor($r('app.color.yourtube_text_primary'))
+                    .fontColor($r('sys.color.font_primary'))
                   Text($r('app.string.yt_setting_subtitle_offset_subtitle'))
-                    .fontSize(12)
-                    .fontColor($r('app.color.yourtube_text_quaternary'))
+                    .fontSize($r('sys.float.Body_S'))
+                    .fontColor($r('sys.color.font_secondary'))
                     .margin({ top: 3 })
                 }
                 .alignItems(HorizontalAlign.Start)
                 .layoutWeight(1)
 
                 Text(getSubtitleOffsetDisplay(this.playbackConfig.subtitleOffsetMs))
-                  .fontSize(14)
+                  .fontSize($r('sys.float.Body_M'))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.playbackConfig.subtitleOffsetMs !== 0
                     ? this.params.themeColor
-                    : $r('app.color.yourtube_text_secondary'))
+                    : $r('sys.color.font_secondary'))
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
@@ -411,7 +405,6 @@ export struct OptionsSubtitlePage {
               })),
               selectedIndex: Math.max(0, this.getSubtitleTranslateLangItems()
                 .findIndex((it: LanguagePickerItem): boolean => it.code === this.uiConfig.subtitleTranslateLanguage)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const code = this.getSubtitleTranslateLangItems()[index].code;
@@ -458,7 +451,7 @@ export struct OptionsSubtitlePage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           Column().height(24)

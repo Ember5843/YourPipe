@@ -20,21 +20,24 @@ import {
   ContentNotAvailableException,
   ContentNotSupportedException,
   ExtractionException,
+  PoTokenUnavailableError,
+  AuthContextStaleError,
   YoutubeJavaScriptPlayerManager,
   YoutubeSabrInfo,
   SabrInfoReloader,
   SessionIdentityManager,
-  YoutubePlayerClientConfig
+  YoutubePlayerClientConfig,
+  currentSabrAuthContextKey,
+  getPlaybackAuthSnapshot
 } from 'youtube_core';
 import {
   StreamInfo,
   SubtitleTrack,
   StoryboardInfo,
   HeatmapPoint,
-  sabrSessionStore,
-  LocalMediaProxy
+  sabrSessionStore
 } from 'mediaservice';
-import { buildAutoTranslatedTrack, AuthSessionManager } from 'youtube_core';
+import { buildAutoTranslatedTrack } from 'youtube_core';
 import { TranslationService } from '../../common/TranslationService';
 import { SearchLocaleManager } from '../../common/SearchLocaleManager';
 import { ErrorInfo } from '../../common/model/ErrorInfo';
@@ -101,6 +104,8 @@ export enum YouTubeErrorCode {
   SUBSCRIPTION_REQUIRED = 'SUBSCRIPTION_REQUIRED',
   LOGIN_REQUIRED = 'LOGIN_REQUIRED',
   BOT_CHECK = 'BOT_CHECK',
+  PO_TOKEN_UNAVAILABLE = 'PO_TOKEN_UNAVAILABLE',
+  AUTH_CONTEXT_STALE = 'AUTH_CONTEXT_STALE',
   COPYRIGHT_RESTRICTED = 'COPYRIGHT_RESTRICTED',
   NETWORK_ERROR = 'NETWORK_ERROR',
   TIMEOUT = 'TIMEOUT',
@@ -167,12 +172,12 @@ export class YouTubePlayService {
   private prefetchInFlight: Map<string, Promise<YouTubePlayResult>> = new Map();
   private prefetchGeneration: number = 0;
 
-  /** Effective playback-auth partition of the prefetch caches (strictly isolates guest / web / tv). */
+  /** Effective playback-auth partition of the prefetch caches — the SAME
+   *  SabrAuthContext key the SABR identity / PoToken / lease use, so a
+   *  prefetched bootstrap can never be consumed under another credential
+   *  state (guest / web / tv × account revision × endpoint). */
   private prefetchPartition(): string {
-    const session = AuthSessionManager.getInstance();
-    const mode = session?.isAuthEnabledForPlayback() === true ? 'auth' : 'guest';
-    const rail = session?.preferredPlaybackRail() ?? 'none';
-    return `${mode}|r${rail}|${session?.getCredentialRevision() ?? 0}|${YoutubePlayerClientConfig.getConfigurationKey()}`;
+    return currentSabrAuthContextKey();
   }
 
   private prefetchCacheKey(videoId: string): string {
@@ -195,7 +200,7 @@ export class YouTubePlayService {
     const generation = this.prefetchGeneration;
     const run: Promise<VideoInfo> = this.extractChain.then(() => {
       if (partition !== this.prefetchPartition() || generation !== this.prefetchGeneration) {
-        throw new Error('Extraction context expired');
+        throw new AuthContextStaleError('Extraction context expired', partition);
       }
       if (!this.extractor) {
         throw new Error('extractor not initialized');
@@ -224,7 +229,7 @@ export class YouTubePlayService {
       if (!this.extractor) {
         throw new Error('extractor not initialized');
       }
-      return this.extractor.reprobeSabrInfo(info.videoId, reloadToken);
+      return this.extractor.reprobeSabrInfo(info.videoId, reloadToken, info.authContextKey);
     });
     this.extractChain = run.then(() => undefined).catch(() => undefined);
     return run;
@@ -290,7 +295,7 @@ export class YouTubePlayService {
         // Promote the prefetched video's pot injection to the startup gate:
         // it is now the currently playing video.
         this.pendingDashPotPromise = this.dashPotInjections.get(key) ?? null;
-        return cached.result;
+        return this.refreshAutoTranslatedTracksOnResult(cached.result);
       }
       this.prefetchedResults.delete(key);
     }
@@ -303,10 +308,31 @@ export class YouTubePlayService {
       if (result && result.success) {
         logger.info(`${TAG} prefetch in-flight consumed video=${videoId}`);
         this.pendingDashPotPromise = this.dashPotInjections.get(key) ?? null;
-        return result;
+        return this.refreshAutoTranslatedTracksOnResult(result);
       }
     }
     return undefined;
+  }
+
+  /**
+   * 消费预取缓存时按当前字幕翻译目标语言重新拼装 tlang 虚拟轨：
+   * 防止用户在预取后切换了翻译目标语言，导致打开下一个视频时带出旧语言的悬空自动翻译轨。
+   */
+  private refreshAutoTranslatedTracksOnResult(cached: YouTubePlayResult): YouTubePlayResult {
+    if (!cached.videoInfo) {
+      return cached;
+    }
+    return {
+      success: cached.success,
+      videoInfo: cached.videoInfo,
+      playerStreams: cached.playerStreams,
+      subtitleTracks: this.withAutoTranslatedTrack(cached.videoInfo),
+      storyboard: cached.storyboard,
+      heatmap: cached.heatmap,
+      mediaSource: cached.mediaSource,
+      error: cached.error,
+      errorCode: cached.errorCode
+    };
   }
 
   /**
@@ -476,7 +502,10 @@ export class YouTubePlayService {
     if (!this.extractor) await this.initialize();
     this.syncExtractorLocale();
     try {
-      const extras = await this.extractor!.fetchPlaybackExtras(videoInfo.videoId, videoInfo.playerResponse);
+      const ctxKey = videoInfo.authContextKey || '';
+      const snapshot = ctxKey.length > 0 ? getPlaybackAuthSnapshot(ctxKey) : undefined;
+      const extras = await this.extractor!.fetchPlaybackExtras(
+        videoInfo.videoId, videoInfo.playerResponse, snapshot);
       if (!extras.storyboard && videoInfo.storyboard) {
         extras.storyboard = videoInfo.storyboard;
       }
@@ -494,7 +523,8 @@ export class YouTubePlayService {
     }
   }
 
-  async play(videoIdOrUrl: string, attemptId: string = '', forPrefetch: boolean = false): Promise<YouTubePlayResult> {
+  async play(videoIdOrUrl: string, attemptId: string = '', forPrefetch: boolean = false,
+    staleRetryDone: boolean = false): Promise<YouTubePlayResult> {
     const partition = this.prefetchPartition();
     const generation = this.prefetchGeneration;
     logger.info(`${TAG} play() called for ${videoIdOrUrl} attempt=${attemptId || '-'}`);
@@ -566,13 +596,10 @@ export class YouTubePlayService {
         if (!forPrefetch) {
           this.pendingDashPotPromise = null;
         }
-        // SABR-only extraction: media URLs never take pot=, but the UMP
-        // session's streamerContext does — without a pre-minted per-video pot
-        // the first UMP POST returns an empty response and the session pays a
-        // mint + server backoff round-trip before the first media arrives.
-        // Warm the provider cache here (bounded by the mint timeout + breaker)
-        // so applyPoTokenForProtectedResponse hits it instantly.
-        this.prewarmSabrPoToken(videoInfo);
+        // SABR-only extraction: the /player request already carried the exact
+        // per-video PoToken bound into YoutubeSabrInfo.poToken. Do NOT mint a
+        // second DASH/UMP token here: it would either duplicate work or mint
+        // under another auth context and add another wait before first media.
       }
       const playerStreams: StreamInfo[] = this.mapToPlayerStreams(videoInfo.streams, videoInfo.durationMs);
 
@@ -590,6 +617,11 @@ export class YouTubePlayService {
         heatmap: videoInfo.heatmap
       };
     } catch (e) {
+      if (!staleRetryDone && e instanceof AuthContextStaleError) {
+        logger.info(`${TAG} extraction started under a stale auth context; retrying once in current context `
+          + `video=${videoId}`);
+        return this.play(videoIdOrUrl, attemptId, forPrefetch, true);
+      }
       const errorCode = this.analyzeErrorCode(e as Error);
       logger.error(`${TAG} play() extraction exception: errorCode=${errorCode} message=${(e as Error).message}`);
       return { success: false, error: this.getErrorMessage(errorCode, undefined, e as Error), errorCode: errorCode };
@@ -635,6 +667,9 @@ export class YouTubePlayService {
     attemptId: string,
     cause?: Error
   ): Promise<VideoInfo | undefined> {
+    if (cause instanceof AuthContextStaleError) {
+      return undefined;
+    }
     const current = YoutubePlayerClientConfig.getYoutubePlayerClient();
     if (current !== 'mweb') {
       // Only the SABR endpoint has a token-free counterpart to fall back to.
@@ -760,18 +795,19 @@ export class YouTubePlayService {
     }
     // Identity layer is the single visitorData source: the session-pinned value
     // (pinned from this extraction's player response when still unpinned) so the
-    // DASH mint reuses the already initialized BotGuard runtime.
+    // DASH mint reuses the already initialized BotGuard runtime — scoped to the
+    // partition's auth context.
     const visitorData = YoutubeJavaScriptPlayerManager.getSessionVisitorData(
-      videoInfo.playerResponse?.responseContext?.visitorData);
+      videoInfo.playerResponse?.responseContext?.visitorData, partition);
     if (!visitorData || visitorData.length === 0) {
       logger.info(`${TAG} no visitorData, skipping Dash PoToken injection`);
       return;
     }
     const startMs = Date.now();
     const potStr = await SabrWebViewPoTokenProvider.getInstance()
-      .getDashPoToken(visitorData, videoInfo.videoId);
+      .getDashPoToken(visitorData, videoInfo.videoId, partition);
     if (partition !== this.prefetchPartition() || generation !== this.prefetchGeneration ||
-      visitorData !== YoutubeJavaScriptPlayerManager.getSessionVisitorData()) return;
+      visitorData !== YoutubeJavaScriptPlayerManager.getSessionVisitorData(undefined, partition)) return;
     if (!potStr) {
       logger.info(`${TAG} Dash PoToken not available video=${videoInfo.videoId}`);
       return;
@@ -788,33 +824,6 @@ export class YouTubePlayService {
     logger.info(`${TAG} Dash PoToken injected for ${injected} streams video=${videoInfo.videoId} elapsed=${elapsed}ms`);
   }
 
-  /**
-   * SABR-only extractions: mint the per-video pot ahead of playback so the
-   * UMP session's first protected response finds it cached instead of paying
-   * a mid-session mint + server backoff round-trip. Fire-and-forget: failure
-   * just falls back to the session's own in-band mint path.
-   */
-  private prewarmSabrPoToken(videoInfo: VideoInfo): void {
-    const visitorData = YoutubeJavaScriptPlayerManager.getSessionVisitorData(
-      videoInfo.playerResponse?.responseContext?.visitorData);
-    if (!visitorData || visitorData.length === 0) {
-      logger.info(`${TAG} no visitorData, skipping SABR PoToken prewarm video=${videoInfo.videoId}`);
-      return;
-    }
-    const startMs = Date.now();
-    SabrWebViewPoTokenProvider.getInstance().getDashPoToken(visitorData, videoInfo.videoId)
-      .then((potStr: string | undefined) => {
-        if (potStr) {
-          logger.info(`${TAG} SABR PoToken prewarmed video=${videoInfo.videoId} elapsed=${Date.now() - startMs}ms`);
-        } else {
-          logger.info(`${TAG} SABR PoToken prewarm unavailable video=${videoInfo.videoId}`);
-        }
-      })
-      .catch((e: Error) => {
-        logger.warn(`${TAG} SABR PoToken prewarm failed video=${videoInfo.videoId}: ${(e as Error).message}`);
-      });
-  }
-
   private determineNoStreamsErrorCode(videoInfo: VideoInfo): YouTubeErrorCode {
     if (videoInfo.isAgeRestricted) return YouTubeErrorCode.AGE_RESTRICTED;
     if (videoInfo.requiresLogin) return YouTubeErrorCode.LOGIN_REQUIRED;
@@ -822,6 +831,12 @@ export class YouTubePlayService {
   }
 
   private analyzeErrorCode(error: Error): YouTubeErrorCode {
+    if (error instanceof AuthContextStaleError) {
+      return YouTubeErrorCode.AUTH_CONTEXT_STALE;
+    }
+    if (error instanceof PoTokenUnavailableError) {
+      return YouTubeErrorCode.PO_TOKEN_UNAVAILABLE;
+    }
     if (error instanceof AgeRestrictedContentException) {
       return YouTubeErrorCode.AGE_RESTRICTED;
     }
@@ -933,6 +948,16 @@ export class YouTubePlayService {
       case YouTubeErrorCode.LOGIN_REQUIRED:
         message = $r('app.string.yt_error_login_required');
         actionHint = $r('app.string.yt_error_login_required_hint');
+        isRetryable = true;
+        break;
+      case YouTubeErrorCode.PO_TOKEN_UNAVAILABLE:
+        message = $r('app.string.yt_error_extraction_failed');
+        actionHint = $r('app.string.yt_error_extraction_failed_hint');
+        isRetryable = true;
+        break;
+      case YouTubeErrorCode.AUTH_CONTEXT_STALE:
+        message = $r('app.string.yt_error_extraction_failed');
+        actionHint = $r('app.string.yt_error_extraction_failed_hint');
         isRetryable = true;
         break;
       case YouTubeErrorCode.NETWORK_ERROR:

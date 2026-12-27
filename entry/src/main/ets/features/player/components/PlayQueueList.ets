@@ -1,4 +1,5 @@
 import { VideoItem } from 'youtube_core';
+import { AvPlayerController, PlaybackState } from 'mediaservice';
 import {
   PlayQueueManager,
   QueueSourceType,
@@ -12,7 +13,9 @@ import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { UIConfig } from '../../../common/AppState';
 import { customVibrator } from '../../../common/VibratorUtil';
 import { customAnimationUtil } from '../../../common/AnimationUtil';
+import { ThemeColorUtil } from '../../../common/ThemeColorUtil';
 import { VideoItemContextMenu, VideoMenuExtraItem } from '../../../common/components/VideoItemContextMenu';
+import { CardMenuRect, MenuPlacementUtil } from '../../../common/utils/MenuPlacementUtil';
 import {
   MEDIA_CARD_RADIUS,
   MEDIA_CARD_SHADOW_OFFSET_Y,
@@ -74,10 +77,13 @@ struct QueueRowItem {
   @Prop index: number = 0;
   /** 是否当前播放项（标题染色 + 缩略图波形遮罩）；父级 currentIndex 变化时随 @Prop 刷新。 */
   @Prop isCurrent: boolean = false;
+  @Prop isPlaying: boolean = false;
   @Prop canPlayNext: boolean = false;
   @Prop isDraggingThis: boolean = false;
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @State isShowContextMenu: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
+  private readonly pulseSymbolEffect: PulseSymbolEffect = new PulseSymbolEffect();
   onSwitch: (index: number) => void = (_index: number) => {};
   onRemove: (index: number) => void = (_index: number) => {};
   onRowDragHandleTouch: (active: boolean) => void = (_active: boolean) => {};
@@ -142,6 +148,10 @@ struct QueueRowItem {
           SymbolGlyph($r('sys.symbol.waveform'))
             .fontSize(20)
             .fontColor([Color.White])
+            .symbolEffect(
+              this.pulseSymbolEffect,
+              this.isCurrent && this.isPlaying && this.uiConfig.isAnimation
+            )
         }
         .width(MEDIA_LIST_THUMB_WIDTH)
         .height(MEDIA_LIST_THUMB_HEIGHT)
@@ -258,25 +268,29 @@ struct QueueRowItem {
     .backgroundColor(this.isCurrent
       ? $r('app.color.yourtube_bg_surface_muted')
       : $r('app.color.yourtube_bg_surface'))
+    .hoverEffect(HoverEffect.Highlight)
     .shadow({
       radius: this.isDraggingThis ? 14 : MEDIA_CARD_SHADOW_RADIUS,
       color: $r('app.color.yourtube_shadow'),
       offsetX: 0,
       offsetY: this.isDraggingThis ? 6 : MEDIA_CARD_SHADOW_OFFSET_Y
     })
-    .bindContextMenu(this.isShowContextMenu, this.queueMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.1] },
-      placement: Placement.BottomRight,
-      aboutToAppear: () => {
-        if (this.uiConfig.isVibrate) {
-          customVibrator.vibratorTriggerOfHapticClockTimer();
-        }
-      },
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.queueMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.1] },
+        aboutToAppear: () => {
+          if (this.uiConfig.isVibrate) {
+            customVibrator.vibratorTriggerOfHapticClockTimer();
+          }
+        },
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), false, false))
   }
 }
 
@@ -295,6 +309,7 @@ export struct PlayQueueList {
   @State loopMode: QueueLoopMode = 'none';
   @State isShuffled: boolean = false;
   @State isLocalFileOnly: boolean = false;
+  @State isPlaying: boolean = false;
   @StorageLink('autoPlayQueue') autoPlayEnabled: boolean = true;
 
   // Save queue as local playlist sheet
@@ -314,6 +329,12 @@ export struct PlayQueueList {
   private manager: PlayQueueManager = PlayQueueManager.getInstance();
   private listScroller: Scroller = new Scroller();
   private boundListener: PlayQueueListListener | null = null;
+  private subscribedController: AvPlayerController | null = null;
+  private playbackStateListener = (state: PlaybackState): void => {
+    if (this.isPlaying !== state.isPlaying) {
+      this.isPlaying = state.isPlaying;
+    }
+  };
   private itemKeyMap: Map<VideoItem, string> = new Map<VideoItem, string>();
   private nextItemUid: number = 1;
   private rowHeightMap: Map<string, number> = new Map<string, number>();
@@ -412,6 +433,10 @@ export struct PlayQueueList {
       this.boundListener = new PlayQueueListListener(this);
       this.manager.addListener(this.boundListener);
     }
+    const ctrl = PlayerSession.getInstance().controller;
+    this.subscribedController = ctrl;
+    this.isPlaying = ctrl.getPlaybackState().isPlaying;
+    ctrl.subscribePlaybackState(this.playbackStateListener);
   }
 
   aboutToDisappear(): void {
@@ -422,6 +447,10 @@ export struct PlayQueueList {
     if (this.boundListener) {
       this.manager.removeListener(this.boundListener);
       this.boundListener = null;
+    }
+    if (this.subscribedController) {
+      this.subscribedController.unsubscribePlaybackState(this.playbackStateListener);
+      this.subscribedController = null;
     }
   }
 
@@ -789,7 +818,7 @@ export struct PlayQueueList {
 
   @Builder
   QueueHeader() {
-    Column({ space: 6 }) {
+    Column({ space: 4 }) {
       Row() {
         Text(this.getHeaderText())
           .fontSize(13)
@@ -803,7 +832,7 @@ export struct PlayQueueList {
           Text(`${this.queue.length}+`)
             .fontSize(11)
             .fontColor($r('app.color.yourtube_text_quaternary'))
-            .margin({ right: 10 })
+            .margin({ right: 8 })
         }
 
         Row() {
@@ -812,8 +841,8 @@ export struct PlayQueueList {
             .fontColor($r('app.color.yourtube_text_secondary'))
           Toggle({ type: ToggleType.Switch, isOn: this.autoPlayEnabled })
             .selectedColor(this.themePrimary)
-            .scale({ x: 0.8, y: 0.8 })
-            .margin({ left: 6 })
+            .scale({ x: 0.78, y: 0.78 })
+            .margin({ left: 4 })
             .onChange((isOn: boolean) => {
               this.autoPlayEnabled = isOn;
               PlayerSession.getInstance().setSessionAutoPlay(isOn);
@@ -824,86 +853,71 @@ export struct PlayQueueList {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Scroll() {
-        Row({ space: 8 }) {
-          Row({ space: 4 }) {
-            SymbolGlyph(this.getLoopIcon())
-              .fontSize(15)
-              .fontColor([this.isLoopActive()
-                ? this.themePrimary
-                : $r('app.color.yourtube_text_secondary')])
-            Text(this.getLoopLabel())
-              .fontSize(12)
-              .fontColor(this.isLoopActive()
-                ? this.themePrimary
-                : $r('app.color.yourtube_text_secondary'))
-              .fontWeight(this.isLoopActive() ? FontWeight.Medium : FontWeight.Regular)
-              .maxLines(1)
-          }
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(14)
-          .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-          .border(this.isLoopActive()
-            ? { width: 1, color: this.themePrimary }
-            : { width: 1, color: Color.Transparent })
-          .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-          .onClick(() => {
-            this.handleCycleLoopMode();
-          })
-
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.shuffle'))
-              .fontSize(15)
-              .fontColor([this.isShuffled
-                ? this.themePrimary
-                : $r('app.color.yourtube_text_secondary')])
-            Text($r('app.string.yt_queue_shuffle'))
-              .fontSize(12)
-              .fontColor(this.isShuffled
-                ? this.themePrimary
-                : $r('app.color.yourtube_text_secondary'))
-              .fontWeight(this.isShuffled ? FontWeight.Medium : FontWeight.Regular)
-              .maxLines(1)
-          }
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(14)
-          .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-          .border(this.isShuffled
-            ? { width: 1, color: this.themePrimary }
-            : { width: 1, color: Color.Transparent })
-          .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-          .onClick(() => {
-            this.handleToggleShuffle();
-          })
-
-          Row({ space: 4 }) {
-            SymbolGlyph($r('sys.symbol.save'))
-              .fontSize(15)
-              .fontColor([$r('app.color.yourtube_text_secondary')])
-            Text($r('app.string.yt_queue_save_as_playlist'))
-              .fontSize(12)
-              .fontColor($r('app.color.yourtube_text_secondary'))
-              .maxLines(1)
-          }
-          .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-          .borderRadius(14)
-          .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-          .opacity(this.isSaveQueueDisabled() ? 0.4 : 1.0)
-          .enabled(!this.isSaveQueueDisabled())
-          .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-          .onClick(() => {
-            this.openSaveQueueSheet();
-          })
+      Row({ space: 6 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.getLoopIcon())
+            .fontSize(18)
+            .fontColor([this.isLoopActive()
+              ? this.themePrimary
+              : $r('app.color.yourtube_text_secondary')])
         }
-        .alignItems(VerticalAlign.Center)
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isLoopActive()
+          ? ThemeColorUtil.selectedBackground(this.themePrimary)
+          : Color.Transparent)
+        .hoverEffect(HoverEffect.Highlight)
+        .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
+        .accessibilityText(this.getLoopLabel())
+        .onClick(() => {
+          this.handleCycleLoopMode();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.shuffle'))
+            .fontSize(18)
+            .fontColor([this.isShuffled
+              ? this.themePrimary
+              : $r('app.color.yourtube_text_secondary')])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(this.isShuffled
+          ? ThemeColorUtil.selectedBackground(this.themePrimary)
+          : Color.Transparent)
+        .hoverEffect(HoverEffect.Highlight)
+        .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
+        .accessibilityText($r('app.string.yt_queue_shuffle'))
+        .onClick(() => {
+          this.handleToggleShuffle();
+        })
+
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph($r('sys.symbol.save'))
+            .fontSize(18)
+            .fontColor([$r('app.color.yourtube_text_secondary')])
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(17)
+        .backgroundColor(Color.Transparent)
+        .opacity(this.isSaveQueueDisabled() ? 0.38 : 1.0)
+        .enabled(!this.isSaveQueueDisabled())
+        .hoverEffect(HoverEffect.Highlight)
+        .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
+        .accessibilityText($r('app.string.yt_queue_save_as_playlist'))
+        .onClick(() => {
+          this.openSaveQueueSheet();
+        })
       }
-      .scrollable(ScrollDirection.Horizontal)
-      .scrollBar(BarState.Off)
       .width('100%')
+      .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-    .backgroundColor($r('app.color.yourtube_bg_surface'))
+    .padding({ left: 14, right: 14, top: 6, bottom: 4 })
+    .backgroundColor(Color.Transparent)
   }
 
   @Builder
@@ -979,7 +993,8 @@ export struct PlayQueueList {
         }
         .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .borderRadius(8)
-        .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .hoverEffect(HoverEffect.Highlight)
         .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
         .onClick(() => {
           this.handleUndoRemove();
@@ -1000,6 +1015,11 @@ export struct PlayQueueList {
     }
     .width('100%')
     .padding({ left: 12, right: 12, bottom: 12 })
+    .transition(this.uiConfig.isAnimation
+      ? TransitionEffect.OPACITY
+        .combine(TransitionEffect.translate({ y: 16 }))
+        .animation({ duration: 200, curve: Curve.FastOutSlowIn })
+      : TransitionEffect.IDENTITY)
   }
 
   @Builder
@@ -1011,6 +1031,7 @@ export struct PlayQueueList {
             item: item,
             index: index,
             isCurrent: index === this.currentIndex,
+            isPlaying: this.isPlaying,
             canPlayNext: index !== this.currentIndex && index !== this.currentIndex + 1,
             isDraggingThis: this.dragItemKey === this.getItemKey(item),
             onSwitch: (i: number) => {
@@ -1082,7 +1103,7 @@ export struct PlayQueueList {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor($r('app.color.yourtube_bg_page'))
+      .backgroundColor($r('sys.color.background_secondary'))
 
       if (this.showUndoBar) {
         this.UndoBar()
@@ -1094,7 +1115,7 @@ export struct PlayQueueList {
       detents: [SheetSize.FIT_CONTENT],
       dragBar: true,
       showClose: false,
-      backgroundColor: $r('app.color.yourtube_bg_page'),
+      backgroundColor: $r('sys.color.background_secondary'),
       preferType: SheetType.CENTER
     })
   }

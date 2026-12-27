@@ -158,11 +158,13 @@ export interface NativeMpvPlayerModule {
   unregisterStream: (urlOrId: string) => void;
   updateStreamProxy: (proxyJson: string) => void;
   abortAllStreams: () => void;
+  resetStreamErrors: () => void;
   getStreamMetrics: () => {
     networkSpeedBps: number;
     totalBytesRead: number;
     retryCount: number;
     lastHttpStatus: number;
+    errorCategory: number;
   };
 }
 

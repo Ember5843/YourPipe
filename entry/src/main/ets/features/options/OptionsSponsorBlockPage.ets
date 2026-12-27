@@ -93,17 +93,11 @@ export struct OptionsSponsorBlockPage {
 
   build() {
     List({ space: 6 }) {
-      ListItem() {
-        Text($r('app.string.yt_exp_sb_desc'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
-          .padding({ left: 16, right: 16, top: 4, bottom: 8 })
-      }
-
-      ListItem() {
-        Column() {
+      ListItemGroup() {
+        ListItem() {
           PlaybackToggleRow({
             title: $r('app.string.yt_exp_sb_master'),
+            subtitle: $r('app.string.yt_exp_sb_desc'),
             isOn: this.cfg.sponsorBlockEnabled,
             themeColor: this.themePrimary,
             transparentBackground: true,
@@ -115,25 +109,19 @@ export struct OptionsSponsorBlockPage {
             }
           })
         }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
       }
-      .padding({ left: 16, right: 16 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(SECTION_CARD_RADIUS)
+      .clip(true)
 
       if (this.cfg.sponsorBlockEnabled) {
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_sb_categories') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
-            ForEach(EXP_SPONSOR_CATEGORIES, (category: string, index: number) => {
-              if (index > 0) {
-                Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
-              }
+        ListItemGroup() {
+          ForEach(EXP_SPONSOR_CATEGORIES, (category: string) => {
+            ListItem() {
               PlaybackToggleRow({
                 title: this.categoryLabel(category),
                 isOn: this.cfg.isSponsorCategoryEnabled(category),
@@ -146,27 +134,24 @@ export struct OptionsSponsorBlockPage {
                   logger.info(`category=${category} enabled=${value}`);
                 }
               })
-            }, (category: string) => category)
-          }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
+            }
+          }, (category: string) => category)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_sb_behavior') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_sb_behavior'),
               options: this.behaviorOptions(),
               selectedIndex: this.behaviorIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const behavior = EXP_SB_BEHAVIORS[index] || EXP_SB_BEHAVIOR_TOAST;
@@ -176,12 +161,13 @@ export struct OptionsSponsorBlockPage {
                 logger.info(`behavior=${behavior}`);
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_sb_unskip'),
               options: this.unskipOptions(),
               selectedIndex: this.unskipIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const seconds = EXP_UNSKIP_SECONDS_VALUES[index] || 5;
@@ -191,15 +177,8 @@ export struct OptionsSponsorBlockPage {
               }
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
-        }
-        .padding({ left: 16, right: 16 })
 
-        ListItem() {
-          Column() {
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_sb_privacy'),
               subtitle: $r('app.string.yt_exp_sb_privacy_desc'),
@@ -213,43 +192,40 @@ export struct OptionsSponsorBlockPage {
               }
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_sb_whitelist') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
-            if (this.cfg.whitelistedChannels().length === 0) {
+        ListItemGroup() {
+          if (this.cfg.whitelistedChannels().length === 0) {
+            ListItem() {
               Text($r('app.string.yt_exp_sb_whitelist_empty'))
-                .fontSize(13)
-                .fontColor($r('app.color.yourtube_text_quaternary'))
+                .fontSize($r('sys.float.Body_S'))
+                .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
                 .padding({ left: 16, right: 16, top: 14, bottom: 14 })
-            } else {
-              ForEach(this.cfg.whitelistedChannels(), (channelId: string, index: number) => {
-                if (index > 0) {
-                  Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
-                }
+            }
+          } else {
+            ForEach(this.cfg.whitelistedChannels(), (channelId: string) => {
+              ListItem() {
                 Row({ space: 12 }) {
                   Column({ space: 2 }) {
                     Text(this.resolveChannelTitle(channelId))
-                      .fontSize(15)
+                      .fontSize($r('sys.float.Body_L'))
                       .fontWeight(FontWeight.Medium)
-                      .fontColor($r('app.color.yourtube_text_primary'))
+                      .fontColor($r('sys.color.font_primary'))
                       .maxLines(1)
                       .textOverflow({ overflow: TextOverflow.Ellipsis })
                     if (this.resolveChannelTitle(channelId) !== channelId) {
                       Text(channelId)
-                        .fontSize(11)
-                        .fontColor($r('app.color.yourtube_text_quaternary'))
+                        .fontSize($r('sys.float.Body_S'))
+                        .fontColor($r('sys.color.font_secondary'))
                         .maxLines(1)
                         .textOverflow({ overflow: TextOverflow.Ellipsis })
                     }
@@ -260,12 +236,13 @@ export struct OptionsSponsorBlockPage {
                   Button() {
                     SymbolGlyph($r('sys.symbol.trash'))
                       .fontSize(16)
-                      .fontColor([$r('app.color.yourtube_text_secondary')])
+                      .fontColor([$r('sys.color.font_secondary')])
                   }
                   .width(34)
                   .height(34)
                   .backgroundColor(Color.Transparent)
                   .accessibilityText($r('app.string.yt_exp_sb_whitelist_remove'))
+                  .hoverEffect(HoverEffect.Highlight)
                   .onClick(() => {
                     this.params.updateConfig((cfg: ExperimentalConfig) => {
                       cfg.removeChannelWhitelist(channelId);
@@ -274,49 +251,45 @@ export struct OptionsSponsorBlockPage {
                   })
                 }
                 .width('100%')
+                .constraintSize({ minHeight: 56 })
                 .padding({ left: 16, right: 12, top: 10, bottom: 10 })
                 .alignItems(VerticalAlign.Center)
-              }, (channelId: string) => channelId)
-            }
+              }
+            }, (channelId: string) => channelId)
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             OptionItem({
               icon: $r('sys.symbol.arrow_counterclockwise'),
               title: $r('app.string.yt_exp_clear_cache'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               transparentBackground: true,
               showChevron: false,
               onClickAction: () => this.clearCache()
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16, top: 8 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .margin({ top: 8 })
       }
 
       ListItem() {
-        Text($r('app.string.yt_exp_footer'))
-          .fontSize(11)
-          .fontColor($r('app.color.yourtube_text_disabled'))
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .padding({ left: 24, right: 24, top: 16, bottom: 24 })
+        Column().height(24)
       }
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .edgeEffect(EdgeEffect.Spring)
+    .scrollBar(BarState.Off)
   }
 }
 

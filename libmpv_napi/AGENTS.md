@@ -39,9 +39,14 @@
   truth, EnsureMpv applies the same value).
 - Native streaming (`ypstream://` via `mpv_stream_cb_add_ro` over `librcp_c`):
   `registerDirectStream`, `registerHlsStream`, `unregisterStream`,
-  `updateStreamProxy`, `abortAllStreams`, `getStreamMetrics` (plus
-  `NativeDirectStreamSpec`, `NativeHlsStreamSpec`, `NativeStreamProxyConfig`,
-  `NativeStreamMetrics`). No-op/empty stubs on x86_64.
+  `updateStreamProxy`, `abortAllStreams`, `resetStreamErrors`, `getStreamMetrics`
+  (plus `NativeDirectStreamSpec`, `NativeHlsStreamSpec`,
+  `NativeStreamProxyConfig`, `NativeStreamMetrics`). `getStreamMetrics`
+  aggregates live throughput / retry / last HTTP status and the last fatal
+  native stream error as `errorCategory` (`StreamErrorCategory` int: 0 none,
+  1 network, 2 url_expired, 3 proxy_auth, 4 source). `resetStreamErrors` clears
+  that category before `MpvPlaybackEngine.load` opens a new source. No-op/empty
+  stubs on x86_64.
 
 ## 2. Layout
 ```

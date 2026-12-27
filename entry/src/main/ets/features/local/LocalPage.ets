@@ -12,15 +12,16 @@ import {
 } from 'youtube_core';
 import { UIConfig } from '../../common/AppState';
 import { customAnimationUtil } from '../../common/AnimationUtil';
-import { SymbolGlyphModifier } from '@kit.ArkUI';
+import { DEFAULT_THEME_PRIMARY, ThemeColorUtil } from '../../common/ThemeColorUtil';
+import { CardMenuRect, MenuPlacementUtil } from '../../common/utils/MenuPlacementUtil';
+import { LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import { DownloadPage } from './DownloadPage';
 import { MediaThumb } from '../../common/components/MediaThumb';
 import { SubTabBarItem } from '../../common/components/SubTabBar';
 import { VideoItemContextMenu, VideoMenuExtraItem } from '../../common/components/VideoItemContextMenu';
 import {
+  FONT_CAPTION_M_VP,
   MEDIA_CARD_RADIUS,
-  MEDIA_CARD_SHADOW_OFFSET_Y,
-  MEDIA_CARD_SHADOW_RADIUS,
   MEDIA_LIST_THUMB_GAP,
   MEDIA_LIST_THUMB_HEIGHT,
   MEDIA_LIST_THUMB_WIDTH,
@@ -252,10 +253,12 @@ async function refreshHistoryItemMetadata(videoId: string): Promise<void> {
 
 @Component
 struct HistoryCard {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   @Prop item: WatchHistoryItem;
   @StorageProp('uiConfig') uiConfig: UIConfig = new UIConfig();
   @State isShowContextMenu: boolean = false;
+  @State private menuOpenedByButton: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
   onOpen: (item: WatchHistoryItem) => void = (_item: WatchHistoryItem) => {};
 
   private toVideoItem(): VideoItem {
@@ -267,7 +270,7 @@ struct HistoryCard {
       this.item.viewCount || '',
       this.item.thumbnailUrl,
       false,
-      '#1A1A1A',
+      '',
       this.item.channelId || '',
       this.item.channelAvatarUrl || '',
       this.item.channelHandle || ''
@@ -312,6 +315,7 @@ struct HistoryCard {
   private buildExtraMenuItems(): VideoMenuExtraItem[] {
     const items: VideoMenuExtraItem[] = [];
     const del: VideoMenuExtraItem = {
+      key: 'delete_record',
       symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.trash'))
         .fontSize(SYMBOL_FONT_SIZE)
         .fontColor([this.themePrimary]),
@@ -346,7 +350,7 @@ struct HistoryCard {
       Stack() {
         MediaThumb({
           imageUrl: this.item.thumbnailUrl || '',
-          placeholderColor: '#1A1A1A',
+          placeholderColor: '',
           widthVp: MEDIA_LIST_THUMB_WIDTH,
           heightVp: MEDIA_LIST_THUMB_HEIGHT,
           borderRadiusVp: MEDIA_THUMB_RADIUS,
@@ -359,10 +363,12 @@ struct HistoryCard {
           if (this.item.durationSec > 0) {
             Row() {
               Text(formatDurationHms(this.item.durationSec))
-                .fontSize(10)
+                .fontSize(FONT_CAPTION_M_VP)
+                .fontWeight(FontWeight.Medium)
                 .fontColor(Color.White)
-                .backgroundColor('rgba(0,0,0,0.75)')
-                .padding({ left: 4, right: 4, top: 2, bottom: 2 })
+                .fontFeature('"tnum" 1')
+                .backgroundColor('rgba(0,0,0,0.78)')
+                .padding({ left: 5, right: 5, top: 2, bottom: 2 })
                 .borderRadius(4)
                 .margin({ left: 4, bottom: this.item.progressSec > 0 ? 5 : 4 });
               Blank();
@@ -427,22 +433,19 @@ struct HistoryCard {
           .alignItems(HorizontalAlign.Start)
 
           Button({ type: ButtonType.Circle, stateEffect: true }) {
-            SymbolGlyph($r('sys.symbol.plus'))
+            SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
               .fontSize(15)
               .fontWeight(FontWeight.Medium)
-              .fontColor([$r('sys.color.icon_primary')])
+              .fontColor([$r('sys.color.icon_secondary')])
           }
           .width(HISTORY_MORE_BTN_SIZE)
           .height(HISTORY_MORE_BTN_SIZE)
+          .responseRegion({ x: -6, y: -6, width: 40, height: 40 })
           .backgroundColor($r('sys.color.comp_background_tertiary'))
-          .shadow({
-            radius: 4,
-            color: '#18000000',
-            offsetX: 0,
-            offsetY: 1
-          })
+          .hoverEffect(HoverEffect.Highlight)
           .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
           .onClick(() => {
+            this.menuOpenedByButton = true;
             this.openContextMenu();
           })
         }
@@ -457,30 +460,35 @@ struct HistoryCard {
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
     .alignItems(VerticalAlign.Top)
     .borderRadius(MEDIA_CARD_RADIUS)
-    .backgroundColor($r('app.color.yourtube_bg_surface'))
-    .shadow({
-      radius: MEDIA_CARD_SHADOW_RADIUS,
-      color: $r('app.color.yourtube_shadow'),
-      offsetX: 0,
-      offsetY: MEDIA_CARD_SHADOW_OFFSET_Y
+    .backgroundColor($r('sys.color.comp_background_list_card'))
+    .hoverEffect(HoverEffect.Highlight)
+    .focusable(true)
+    .focusBox({
+      margin: LengthMetrics.vp(2),
+      strokeColor: ThemeColorUtil.focusStrokeColor(this.themePrimary),
+      strokeWidth: LengthMetrics.vp(2)
     })
-    .bindContextMenu(this.isShowContextMenu, this.historyMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.06] },
-      placement: Placement.BottomRight,
-      enableArrow: false,
-      backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
-      hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.historyMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.06] },
+        enableArrow: false,
+        hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), false, this.menuOpenedByButton))
     .onClick(() => {
       this.onOpen(this.item);
     })
     .gesture(
       LongPressGesture()
         .onAction(() => {
+          this.menuOpenedByButton = false;
           this.openContextMenu();
         })
     );
@@ -489,7 +497,7 @@ struct HistoryCard {
 
 @Component
 export struct LocalPage {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   onSwitchOuterTab: (index: number) => void = (_index: number) => {};
   @StorageLink('watchHistory') history: WatchHistoryItem[] = [];
   @StorageLink('deviceWidth') deviceWidth: number = 0;
@@ -555,7 +563,7 @@ export struct LocalPage {
     const playlistId = WatchHistoryStore.playlistIdOf(item.videoId);
     if (playlistId) {
       this.actionHub.openPlaylist(
-        new SearchPlaylistItem(0, playlistId, item.title, '', '', item.thumbnailUrl, '', '#1A1A1A'));
+        new SearchPlaylistItem(0, playlistId, item.title, '', '', item.thumbnailUrl, '', ''));
       return;
     }
     const video = new VideoItem(
@@ -566,7 +574,7 @@ export struct LocalPage {
       '',
       item.thumbnailUrl,
       false,
-      '#1A1A1A',
+      '',
       item.channelId || '',
       item.channelAvatarUrl || '',
       item.channelHandle || ''
@@ -593,8 +601,9 @@ export struct LocalPage {
                   Text($r('app.string.yt_action_clear_all'))
                     .fontSize(13)
                     .fontColor($r('app.color.yourtube_text_hint'))
+                    .hoverEffect(HoverEffect.Highlight)
                     .onClick(() => {
-                      AlertDialog.show({
+                      this.getUIContext().showAlertDialog({
                         title: $r('app.string.yt_dialog_clear_history'),
                         message: $r('app.string.yt_confirm_clear_history'),
                         primaryButton: {
@@ -611,17 +620,19 @@ export struct LocalPage {
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.End)
-                .padding({ top: 16, bottom: 4, left: 4, right: 4 });
+                .padding({ top: 12, bottom: 4, left: 4, right: 4 });
               }
             }
 
-            ListItem() {
-              Text(this.historySyncMessage.length > 0
-                ? this.historySyncMessage
-                : (this.isSignedIn() ? $r('app.string.yt_history_sync_pull_hint') : $r('app.string.yt_history_sync_sign_in_hint')))
-                .fontSize(12)
-                .fontColor($r('app.color.yourtube_text_hint'))
-                .padding({ left: 4, right: 4, bottom: 8 });
+            if (this.historySyncMessage.length > 0 || this.history.length === 0) {
+              ListItem() {
+                Text(this.historySyncMessage.length > 0
+                  ? this.historySyncMessage
+                  : (this.isSignedIn() ? $r('app.string.yt_history_sync_pull_hint') : $r('app.string.yt_history_sync_sign_in_hint')))
+                  .fontSize(12)
+                  .fontColor($r('app.color.yourtube_text_hint'))
+                  .padding({ left: 4, right: 4, bottom: 8 });
+              }
             }
 
             if (this.history.length === 0) {
@@ -718,7 +729,7 @@ export struct LocalPage {
     .barWidth('100%')
     .barHeight(48)
     .scrollable(true)
-    .animationDuration(200)
+    .animationDuration(this.uiConfig.isAnimation ? 200 : 0)
     .onAnimationStart((index: number, targetIndex: number) => {
       this.currentTabIndex = targetIndex;
     })

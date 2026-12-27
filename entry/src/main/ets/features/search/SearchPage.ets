@@ -11,6 +11,8 @@ import { PlaylistCard } from '../../features/playlist/components/PlaylistCard';
 
 import { SearchViewModel } from './SearchViewModel';
 import { customAnimationUtil } from '../../common/AnimationUtil';
+import { DEFAULT_THEME_PRIMARY } from '../../common/ThemeColorUtil';
+import { MaterialUtil } from '../../common/utils/MaterialUtil';
 import { getFeedContentWidthVp, getVideoGridColumnCount, getWideListColumnCount } from '../../common/utils/ListLayoutUtils';
 import { MediaFeedItemSlot, MediaVideoFeed } from '../../common/components/MediaVideoFeed';
 import { UIConfig } from '../../common/AppState';
@@ -34,7 +36,7 @@ export class SearchPageLaunchParams {
 @Preview
 @Component
 export struct SearchPage {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @Consume('safeAreaTop') safeAreaTop: number = 0;
   @Consume('safeAreaBottom') safeAreaBottom: number = 0;
@@ -75,7 +77,7 @@ export struct SearchPage {
     },
     alignment: DialogAlignment.Center,
     autoCancel: true,
-    cornerRadius: $r('sys.float.padding_level10')
+    cornerRadius: $r('sys.float.corner_radius_level10')
   });
 
 
@@ -181,7 +183,20 @@ export struct SearchPage {
     .width('100%')
     .padding(16)
     .backgroundColor($r('app.color.yourtube_bg_surface'))
-    .borderRadius($r('sys.float.padding_level10'))
+    .borderRadius($r('sys.float.corner_radius_level10'))
+  }
+
+  private selectFilterOption(key: string): void {
+    if (this.selectedOption === key) {
+      return;
+    }
+    if (this.uiConfig.isAnimation) {
+      this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseInOut }, () => {
+        this.selectedOption = key;
+      });
+    } else {
+      this.selectedOption = key;
+    }
   }
 
   @Builder
@@ -191,27 +206,26 @@ export struct SearchPage {
         .fontSize(14)
         .fontColor($r('app.color.yourtube_text_secondary'))
         .layoutWeight(1)
-        .padding({left:8})
-      Checkbox({ name: key })
-        .select(this.selectedOption === key)
-        .selectedColor(this.themePrimary)
-        .onChange((value: boolean) => {
-          if (this.selectedOption === key) {
-            // 点击已选中的选项，保持弹窗打开，不做任何操作
+        .padding({ left: 8 })
+      Radio({ value: key, group: 'searchFilterGroup' })
+        .checked(this.selectedOption === key)
+        .radioStyle({ checkedBackgroundColor: this.themePrimary })
+        .onChange((isChecked: boolean) => {
+          if (!isChecked) {
             return;
           }
-          if (!value) {
-            return;
-          }
-          animateTo({ duration: 320, curve: Curve.EaseInOut }, () => {
-            this.selectedOption = key;
-          });
+          this.selectFilterOption(key);
         })
     }
     .width('100%')
     .padding({ top: 6, bottom: 6, right: 8 })
+    .borderRadius(8)
     .alignItems(VerticalAlign.Center)
-    .animation({ duration: 320, curve: Curve.EaseInOut })
+    .hoverEffect(HoverEffect.Highlight)
+    .animation(this.uiConfig.isAnimation ? { duration: 240, curve: Curve.EaseInOut } : undefined)
+    .onClick(() => {
+      this.selectFilterOption(key);
+    })
   }
 
   existApp() {
@@ -371,7 +385,7 @@ export struct SearchPage {
           .padding({ left: 16, right: 16, top: 8, bottom: 8 })
 
           List({ space: 4, scroller: this.suggestionScroller }) {
-            ForEach(this.searchHistory, (item: SearchHistoryItem) => {
+            ForEach(this.searchHistory, (item: SearchHistoryItem, index: number) => {
               ListItem() {
                 Row() {
                   SymbolGlyph($r('sys.symbol.clock'))
@@ -384,17 +398,27 @@ export struct SearchPage {
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
                     .layoutWeight(1)
-                  SymbolGlyph($r('sys.symbol.arrow_up_left'))
-                    .fontSize(16)
-                    .fontColor([$r('app.color.yourtube_icon_hint')])
-                    .onClick(() => {
-                      this.query = item.query;
-                      this.scheduleSuggestions();
-                    })
+                  Row() {
+                    SymbolGlyph($r('sys.symbol.arrow_up_left'))
+                      .fontSize(16)
+                      .fontColor([$r('app.color.yourtube_icon_hint')])
+                  }
+                  .width(36)
+                  .height(36)
+                  .borderRadius(18)
+                  .justifyContent(FlexAlign.Center)
+                  .alignItems(VerticalAlign.Center)
+                  .hoverEffect(HoverEffect.Highlight)
+                  .onClick(() => {
+                    this.query = item.query;
+                    this.scheduleSuggestions();
+                  })
                 }
                 .width('100%')
-                .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+                .padding({ left: 16, right: 8, top: 6, bottom: 6 })
                 .alignItems(VerticalAlign.Center)
+                .hoverEffect(HoverEffect.Highlight)
+                .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
               }
               .transition(customAnimationUtil.listItemCrudTransition(this.uiConfig))
               .onClick(() => {
@@ -409,11 +433,12 @@ export struct SearchPage {
                 }))
             }, (item: SearchHistoryItem) => item.query + item.timestamp.toString())
           }
-
           .width('100%')
-
-          .backgroundColor($r('app.color.yourtube_bg_surface'))
-
+          .layoutWeight(1)
+          .backgroundColor($r('app.color.yourtube_bg_page'))
+          .clipContent(ContentClipMode.SAFE_AREA)
+          .contentEndOffset(this.safeAreaBottom + 32)
+          .edgeEffect(EdgeEffect.Spring)
           .scrollBar(BarState.Off)
         } else {
           Column() {
@@ -441,7 +466,7 @@ export struct SearchPage {
         .margin({ top: 8 })
       } else if (this.vm.suggestions.length > 0) {
         List({ space: 4, scroller: this.suggestionScroller }) {
-          ForEach(this.vm.suggestions, (item: string) => {
+          ForEach(this.vm.suggestions, (item: string, index: number) => {
             ListItem() {
               Row() {
                 SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -454,19 +479,30 @@ export struct SearchPage {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
-                SymbolGlyph($r('sys.symbol.arrow_up_left'))
-                  .fontSize(16)
-                  .fontColor([$r('app.color.yourtube_icon_hint')])
-                  .onClick(() => {
-                    this.query = item;
-                    // Trigger suggestion fetch for the new term, keeping suggestion mode
-                    this.scheduleSuggestions();
-                  })
+                Row() {
+                  SymbolGlyph($r('sys.symbol.arrow_up_left'))
+                    .fontSize(16)
+                    .fontColor([$r('app.color.yourtube_icon_hint')])
+                }
+                .width(36)
+                .height(36)
+                .borderRadius(18)
+                .justifyContent(FlexAlign.Center)
+                .alignItems(VerticalAlign.Center)
+                .hoverEffect(HoverEffect.Highlight)
+                .onClick(() => {
+                  this.query = item;
+                  // Trigger suggestion fetch for the new term, keeping suggestion mode
+                  this.scheduleSuggestions();
+                })
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+              .padding({ left: 16, right: 8, top: 6, bottom: 6 })
               .alignItems(VerticalAlign.Center)
+              .hoverEffect(HoverEffect.Highlight)
+              .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
             }
+            .transition(customAnimationUtil.listItemEnterOrdered(index, this.uiConfig))
             .onClick(() => {
               this.isProgrammaticUpdate = true;
               this.query = item;
@@ -475,18 +511,19 @@ export struct SearchPage {
             })
           }, (item: string) => item)
         }
-
         .width('100%')
-
-        .backgroundColor($r('app.color.yourtube_bg_surface'))
-
+        .layoutWeight(1)
+        .backgroundColor($r('app.color.yourtube_bg_page'))
+        .clipContent(ContentClipMode.SAFE_AREA)
+        .contentEndOffset(this.safeAreaBottom + 32)
+        .edgeEffect(EdgeEffect.Spring)
         .scrollBar(BarState.Off)
       }
     }
     .width('100%')
     .layoutWeight(1)
-    .backgroundColor($r('app.color.yourtube_bg_surface'))
-    .padding({ top: this.safeAreaTop + TITLE_BAR_HEIGHT, bottom: this.safeAreaBottom + 16 })
+    .backgroundColor($r('app.color.yourtube_bg_page'))
+    .padding({ top: this.safeAreaTop + TITLE_BAR_HEIGHT })
   }
 
   /** 网格模式卡片：STREAM=视频网格卡；频道/播放列表=整行卡（gridItemSpan 占满整行） */
@@ -624,9 +661,9 @@ export struct SearchPage {
         emptyText: '',
         hasHeader: true,
         headerHorizontalBleed: 0,
-        gridContentPadding: { left: 12, right: 12, top: 4, bottom: this.safeAreaBottom + 16 },
-        listContentPadding: { left: 12, right: 12, top: 4, bottom: this.safeAreaBottom + 16 },
-        listContentEndOffset: 0,
+        gridContentPadding: { left: 12, right: 12, top: 4, bottom: this.safeAreaBottom + 28 },
+        listContentPadding: { left: 12, right: 12, top: 4, bottom: 0 },
+        listContentEndOffset: this.safeAreaBottom + 28,
         stateScrollable: false,
         useLayoutWeight: false
       }
@@ -640,13 +677,14 @@ export struct SearchPage {
       .placeholderFont({ size: 14 })
       .fontColor($r('app.color.yourtube_text_primary'))
       .placeholderColor($r('app.color.yourtube_text_hint'))
-      .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .border({ width: 0.5, color: $r('sys.color.comp_divider') })
+      .shadow({ radius: 6, color: $r('app.color.yourtube_shadow'), offsetY: 1 })
       .height(40)
       .layoutWeight(1)
       .defaultFocus(this.initialQuery.trim().length === 0)
       .focusable(this.searchInputFocusable)
       .borderRadius(20)
-      .shadow({ radius: 8, color: $r('app.color.yourtube_shadow'), offsetX: 0, offsetY: 2 })
       .searchIcon({
         size: 20,
         color: $r('app.color.yourtube_text_hint')
@@ -693,8 +731,10 @@ export struct SearchPage {
       }
       .width(40)
       .height(40)
-      .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-      .shadow({ radius: 8, color: $r('app.color.yourtube_shadow'), offsetX: 0, offsetY: 2 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .border({ width: 0.5, color: $r('sys.color.comp_divider') })
+      .shadow({ radius: 6, color: $r('app.color.yourtube_shadow'), offsetY: 1 })
+      .hoverEffect(HoverEffect.Highlight)
       .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
       .onClick(() => {
         this.actionHub.closePage();
@@ -709,8 +749,10 @@ export struct SearchPage {
       }
       .width(40)
       .height(40)
-      .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-      .shadow({ radius: 8, color: $r('app.color.yourtube_shadow'), offsetX: 0, offsetY: 2 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .border({ width: 0.5, color: $r('sys.color.comp_divider') })
+      .shadow({ radius: 6, color: $r('app.color.yourtube_shadow'), offsetY: 1 })
+      .hoverEffect(HoverEffect.Highlight)
       .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
       .onClick(() => {
         this.lastOptionBeforeDialog = this.selectedOption;
@@ -738,6 +780,7 @@ export struct SearchPage {
     .titleMode(HdsNavDestinationTitleMode.MINI)
     .titleBar(buildYourTubeTitleBar({
       title: '',
+      materialEffect: MaterialUtil.getSystemMaterialEffect(),
       avoidLayoutSafeArea: true,
       stackBuilder: () => { this.SearchTitleBar() }
     }))

@@ -267,20 +267,64 @@ non-product `youtube-dual` session, so it was dead traffic on the EDL path.
   resets) with concurrent playback on the same video/formats; release/abort
   key off `lease.key` and stay balanced automatically.
 - A failed session build must release the lease so the store can retry.
+- `acquire` **refuses to build a session without a PoToken** (PipePipe
+  `SabrSessionHelper` parity): `info.poToken` must be present, otherwise the
+  UMP rail would run unattested, get a short grace period and then be refused
+  forever. The lease key carries the bootstrap's own `info.authContextKey`
+  (guest/auth × credential rail × account revision × endpoint), never the
+  current global auth state.
+- **Auth-state switch cleanup**: playback-policy/endpoint switches create a
+  new context key and leave old context leases untouched (old playing source
+  keeps its isolated snapshot/session); credential changes call
+  `closeAllPlaybackLeases(reason)` which hard-closes every non-`|dl` playback
+  lease (offline downloads are never touched). `abortLeasesOfContext(ctx)` /
+  `closeLeasesOfContext(ctx)` remain available for targeted cleanup.
+  Backoff/attestation queries accept an optional `ctxKey` filter so the player
+  UI/watchdog only observe the current source's context, and
+  `SabrTrackBuffer.readSegment` no longer sleeps the server backoff
+  (`YoutubeSabrSession` is the single backoff owner).
 - entry injects both the `SabrPoTokenProvider` and the `SabrInfoReloader`
   into `sabrSessionStore` (`setPoTokenProvider` / `setInfoReloader`);
-  `acquire` passes them into every new `YoutubeSabrSession`. PoToken is
-  minted lazily by the session (empty/protected response, or background
-  warmup on status>=2 media); protection recovery (rotate/reload) happens
-  inside the session via youtube_core's policy layer.
+  `acquire` passes them into every new `YoutubeSabrSession`. The session starts
+  attested and **never re-mints on its own** (PipePipe `fix/sabr-status-recovery`):
+  "attestation required" (status==3) is terminal for the session, and THIS layer
+  owns the recovery — `sabrSessionStore.recoverAttestation(lease)` invalidates
+  the minter generation that produced the refused token (scoped to the lease's
+  auth context), mints a fresh one through `SabrPoTokenProvider.mintFreshPoToken`,
+  then `session.resetProtocolState()` + `session.setPoToken(fresh)`. Budget 3
+  per lease, reset by `noteMediaDelivered`; exhausted → the terminal error
+  surfaces (proxy answers 403, not 502). **A protected / no-media answer is
+  never a stop signal** — `SabrTrackBuffer` has no stall flag; it keeps pumping
+  and the session owns the pacing + budgets.
 - Transient vs terminal SABR errors are distinguished by
-  `SabrProtocolException.kind` (`SabrErrorKind` — 9 kinds, defined in
+  `SabrProtocolException.kind` (`SabrErrorKind` — 11 kinds, defined in
   `youtube_core` `extractor/sabr/SabrProtocolException.ets`):
   'protection'/'no_media'/'segment_unavailable' are retryable,
   'beyond_end' signals end-of-stream to the caller, 'closed' is quiet
   teardown on session close, 'attestation_required'/'reload_exhausted'/
-  'redirect'/'protocol' are terminal — never match on error message
-  strings.
+  'redirect'/'protocol'/'url_expired'/'proxy_auth' are terminal — never match on
+  error message strings. `url_expired` (SABR UMP POST HTTP 403/410) and
+  `proxy_auth` (HTTP 407) are recorded on `DashSession.streamError` before
+  `SabrDashProxy` answers **403**; transient kinds keep the 502 retry path.
+  Attestation retry's `resetProtocolState` restores the current bootstrap's
+  streaming URL + host candidates and clears redirect/integrity/pending
+  counters (PipePipe parity) while preserving `rn` and buffered media.
+- Fatal stream errors reach the controller ladder from two channels: native
+  `ypstream://` failures expose `StreamErrorCategory` via
+  `getStreamMetrics().errorCategory` (`DirectRangeStream` 403/410 → url_expired,
+  407 → proxy_auth, retries exhausted → network; `HlsLiveStream` playlist/segment
+  403 → url_expired, proxy auth → proxy_auth, exhausted playlist/segment/stall
+  guard → network), and loopback sessions record `DashSession.streamError`
+  (`SabrDashProxy` terminal `url_expired`/`proxy_auth`, `RangeProxy` final
+  upstream 403/410/407). `AvPlayerController.handlePlaybackError` prefers that
+  refined category: `proxy_auth` is terminal (`[PLAYER] PROXY_AUTH_REQUIRED`,
+  no retry); `url_expired` skips same-URL retries and triggers ONE immediate
+  fresh-stream re-extraction (`onRetryWithFreshStreams(resumePos, true)`),
+  re-armed when the fresh source reaches READY, and a repeated `url_expired`
+  before READY reports `[PLAYER] LINK_EXPIRED` (never loops). `network` keeps
+  the two same-URL retries then fresh-stream retry ladder. `entry` `PlayerSession`
+  maps `immediate` to delay 0; AVPlayer localizes both `[PLAYER]` codes via
+  `yt_error_link_expired` / `yt_error_proxy_auth_required`.
 - `SabrTrackBuffer` pumps on demand to satisfy each range request
   (`readRange` → `ensureBytes`); each pump first tries an opportunistic
   direct fetch of the next segment, then falls back to the session's

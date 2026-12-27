@@ -25,12 +25,19 @@ import { PlayerUiViewModel } from '../state/PlayerUiViewModel';
 import Logger from '../utils/Logger';
 import { http } from '@kit.NetworkKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { HttpDownloader, parseHlsMasterManifest, StreamInfo as ParsedHlsStreamInfo } from 'youtube_core';
+import { HttpDownloader, parseHlsMasterManifest, StreamInfo as ParsedHlsStreamInfo, SubtitleTrack } from 'youtube_core';
 import { SubtitleCue, parseVttSubtitles, parseJson3Subtitles, findActiveSubtitleText } from '../subtitle/VttSubtitleParser';
 
 export type SubtitleErrorKind = 'rate_limited' | 'unavailable';
 export type SubtitleErrorListener = (kind: SubtitleErrorKind) => void;
 export type SubtitlePoTokenProvider = (videoId: string) => Promise<string | undefined>;
+export type SubtitleTlangFallbackHandler = (
+  controller: AvPlayerController,
+  videoId: string,
+  failedTlangUrl: string,
+  tracks: SubtitleTrack[],
+  isSecondary: boolean
+) => Promise<boolean>;
 
 interface TextFetchResult {
   statusCode: number;
@@ -40,6 +47,7 @@ interface TextFetchResult {
 interface SubtitleFormatAttempt {
   cues: SubtitleCue[];
   statusCode: number;
+  emptyBody: boolean;
   networkError: boolean;
 }
 
@@ -87,6 +95,11 @@ export class AvPlayerController {
   private static subtitleAuthHeaderProvider: (() => Promise<Record<string, string>>) | null = null;
   /** 字幕 PoToken 提供者：仅命中 exp=xpe/xpv 或首次 0-cue 时按需调用，不阻塞常规播放。 */
   private static subtitlePoTokenProvider: SubtitlePoTokenProvider | undefined = undefined;
+  /** tlang 服务端机翻触发 429 后的降级处理器（由 entry 层注入客户端翻译/原轨回退）。 */
+  private static subtitleTlangFallbackHandler: SubtitleTlangFallbackHandler | undefined = undefined;
+  /** tlang 429 冷却截止时间（ms）：冷却期内直接走降级，避免未登录/共享 IP 反复撞 429 加重封禁。 */
+  private static tlangRateLimitedUntilMs: number = 0;
+  private static readonly TLANG_RATE_LIMIT_COOLDOWN_MS: number = 15 * 60 * 1000;
 
   public static setEngineConfigProvider(provider: () => EngineConfig): void {
     AvPlayerController.engineConfigProvider = provider;
@@ -98,6 +111,22 @@ export class AvPlayerController {
 
   public static setSubtitlePoTokenProvider(fn: SubtitlePoTokenProvider | undefined): void {
     AvPlayerController.subtitlePoTokenProvider = fn;
+  }
+
+  public static setSubtitleTlangFallbackHandler(fn: SubtitleTlangFallbackHandler | undefined): void {
+    AvPlayerController.subtitleTlangFallbackHandler = fn;
+  }
+
+  public static isTlangRateLimited(): boolean {
+    return Date.now() < AvPlayerController.tlangRateLimitedUntilMs;
+  }
+
+  public static noteTlangRateLimited(durationMs: number = AvPlayerController.TLANG_RATE_LIMIT_COOLDOWN_MS): void {
+    AvPlayerController.tlangRateLimitedUntilMs = Date.now() + durationMs;
+  }
+
+  public static clearTlangRateLimit(): void {
+    AvPlayerController.tlangRateLimitedUntilMs = 0;
   }
 
   private curIndex: number = 0;
@@ -175,6 +204,9 @@ export class AvPlayerController {
   private errorRetryCount: number = 0;
   private isRecovering: boolean = false;
   private readonly MAX_ERROR_RETRIES = 2;
+  /** PipePipe Recovery.refreshed parity: URL-expired refresh already used for this source. */
+  private urlExpireRecoveryVideoId: string = '';
+  private urlExpireRefreshUsed: boolean = false;
   private lastKnownGoodPosition: number = 0;
   private playbackLoadSeq: number = 0;
   private prematureEofHandledSeq: number = -1;
@@ -216,7 +248,7 @@ export class AvPlayerController {
    * setRecovery+reloadPlayQueueManager / SmartTube reloadVideo ——
    * 媒体层瞬时错误永不跳下一首)。
    */
-  public onRetryWithFreshStreams?: (resumePosSec: number) => void;
+  public onRetryWithFreshStreams?: (resumePosSec: number, immediate?: boolean) => void;
 
   getLastKnownGoodPosition(): number {
     return this.lastKnownGoodPosition;
@@ -692,6 +724,11 @@ export class AvPlayerController {
     this.secondarySubtitleLoadSeq++;
     this.curSource = newSource;
     this.curIndex = newSource.index;
+    const recoveryVideoId = newSource.videoId || '';
+    if (recoveryVideoId.length > 0 && recoveryVideoId !== this.urlExpireRecoveryVideoId) {
+      this.urlExpireRecoveryVideoId = recoveryVideoId;
+      this.urlExpireRefreshUsed = false;
+    }
     // 直播禁用倍速：上一个点播残留的倍速不带入直播。mpv speed 跨 loadfile
     // 持久，vm.reset() 只清 UI，引擎值会在下次状态同步回流，必须重置引擎。
     if (newSource.isLive === true) {
@@ -759,6 +796,8 @@ export class AvPlayerController {
           + `audio=${candidate.hlsAudioUrl ? 'external' : (hls ? 'muxed/none' : 'master-fallback')}`);
         this.updateAvSessionMetadata(false);
         this.vm.isBuffering = true;
+        this.vm.currentSubtitleUrl = '';
+        this.clearSecondarySubtitleState();
         this.loadPlaybackSource(candidate.url, 0, generation, candidate);
         Logger.info(TAG, `[TTFF] load_submitted elapsed=${Date.now() - submitStartedAt}ms live=true`);
         const shouldAutoPlayLive = Boolean(newSource.play || newSource.auto);
@@ -953,7 +992,11 @@ export class AvPlayerController {
     this.playbackEngine.setAudioDelayMs(delayMs);
   }
 
-  public resizeSurface(widthPx: number, heightPx: number): void {
+  public resizeSurface(widthPx: number, heightPx: number, expectedSurfaceId?: string): void {
+    if (expectedSurfaceId && this.surfaceID.length > 0 && this.surfaceID !== expectedSurfaceId) {
+      Logger.debug(TAG, `resizeSurface ignored: stale surface expected=${expectedSurfaceId.substring(0, 16)} current=${this.surfaceID.substring(0, 16)}`);
+      return;
+    }
     this.surfaceWidthPx = widthPx;
     this.surfaceHeightPx = heightPx;
     // 不门控 isActive：引擎层会缓存几何，供 LOADING 阶段 bindSurface 时套用，
@@ -969,6 +1012,22 @@ export class AvPlayerController {
     // 避免 typeNode surface 早于引擎就绪导致的丢绑、无画面。
     this.playbackEngine.attachSurface(surfaceID);
     this.logDiagSnapshot('surface-bind');
+  }
+
+  /**
+   * Token-scoped surface detach: only detaches when the controller currently
+   * holds the exact surfaceId owned by the destroying XComponent. Prevents a
+   * retiring PlayerPage's onDestroy from detaching a newly mounted page's surface.
+   */
+  public detachSurfaceIfMatch(expectedSurfaceId: string): boolean {
+    if (!expectedSurfaceId || this.surfaceID !== expectedSurfaceId) {
+      Logger.debug(TAG, `detachSurfaceIfMatch skipped: expected=${expectedSurfaceId ? expectedSurfaceId.substring(0, 16) : '(empty)'} current=${this.surfaceID ? this.surfaceID.substring(0, 16) : '(empty)'}`);
+      return false;
+    }
+    Logger.info(TAG, `detachSurfaceIfMatch: detaching surface=${expectedSurfaceId.substring(0, 24)}`);
+    this.surfaceID = '';
+    this.mpvEngine.detachSurface();
+    return true;
   }
 
   /**
@@ -1266,12 +1325,14 @@ export class AvPlayerController {
     this.transportIntentRevision++;
     this.videoOutputDisabledAtMs = 0;
     Logger.info(TAG, `closeMediaSession generation=${this.mediaSessionGeneration} clearSurface=${clearSurface}`);
-    this.playbackEngine.stop();
+    // Abort any in-flight SABR lease and unregister local/native streams BEFORE stopping MPV
+    // so synchronous native stop() never stalls on a blocked stream_read.
     if (this.pendingSabrLeaseKey) {
       LocalMediaProxy.abortSabrLease(this.pendingSabrLeaseKey);
       this.pendingSabrLeaseKey = '';
     }
     this.destroyAllLocalSessions();
+    this.playbackEngine.stop();
     this.detachBackgroundTaskListener();
     this.clearAvSessionCallbacks();
     this.avSessionManager.destroy();
@@ -1295,6 +1356,8 @@ export class AvPlayerController {
     this.avSessionArtworkPublished = false;
     this.errorRetryCount = 0;
     this.isRecovering = false;
+    this.urlExpireRefreshUsed = false;
+    this.urlExpireRecoveryVideoId = '';
     this.lastKnownGoodPosition = 0;
     this.stopStallWatchdog();
     this.systemPausedByFocus = false;
@@ -1302,7 +1365,8 @@ export class AvPlayerController {
     this.duckActive = false;
     this.savedVolume = 100;
     this.videoOutputEnabled = true;
-    this.mpvEngine.setVideoOutputEnabled(true);
+    // Reset preference without pushing vid=auto to MPV while tearing down VO/surface.
+    this.mpvEngine.resetVideoOutputPreference();
     this.mpvEngine.setPlaybackSpeed(1.0);
     if (clearSurface) {
       this.surfaceID = '';
@@ -1407,6 +1471,41 @@ export class AvPlayerController {
     return this.secondarySubtitleIndex;
   }
 
+  /**
+   * 运行时更新当前视频的字幕轨列表（例如用户在设置里切换了「字幕翻译目标语言」）。
+   * 若当前已选中的主/副轨 URL 已不在新列表中（如旧语言的 tlang 虚拟轨被移除），
+   * 自动迁移到指定的替换 URL 或清空选中态，绝不遗留悬空选中项。
+   */
+  public replaceSubtitleTracks(
+    nextTracks: SubtitleTrack[],
+    replacementPrimaryUrl?: string,
+    replacementSecondaryIndex: number = -1
+  ): void {
+    const prevPrimaryUrl = this.vm.currentSubtitleUrl;
+    const prevSecondaryUrl = this.vm.secondarySubtitleUrl;
+    this.vm.subtitleTracks = nextTracks.slice();
+
+    if (prevPrimaryUrl.length > 0 && !prevPrimaryUrl.startsWith('ai://')) {
+      const stillPresent = nextTracks.some((t: SubtitleTrack): boolean => t.url === prevPrimaryUrl);
+      if (!stillPresent) {
+        const nextUrl = (replacementPrimaryUrl || '').trim();
+        this.switchSubtitle(nextUrl);
+      }
+    }
+
+    if (prevSecondaryUrl.length > 0) {
+      const secIdx = nextTracks.findIndex((t: SubtitleTrack): boolean => t.url === prevSecondaryUrl);
+      if (secIdx >= 0) {
+        this.secondarySubtitleIndex = secIdx;
+        this.vm.secondarySubtitleIndex = secIdx;
+      } else if (replacementSecondaryIndex >= 0 && replacementSecondaryIndex < nextTracks.length) {
+        this.selectSecondarySubtitle(replacementSecondaryIndex);
+      } else {
+        this.clearSecondarySubtitleState();
+      }
+    }
+  }
+
   /** Immediately recompute primary and secondary subtitle text at currentTime (works when paused). */
   public refreshSubtitleOverlay(): void {
     this.updateSubtitleOverlayText(this.vm.currentTime);
@@ -1460,7 +1559,9 @@ export class AvPlayerController {
   private appendSubtitlePoToken(url: string, token: string): string {
     let out = this.setQueryParam(url, 'pot', token);
     out = this.setQueryParam(out, 'potc', '1');
-    out = this.setQueryParam(out, 'c', 'WEB');
+    if (!/[?&]c=[^&]+/i.test(out)) {
+      out = this.setQueryParam(out, 'c', 'WEB');
+    }
     return out;
   }
 
@@ -1497,15 +1598,16 @@ export class AvPlayerController {
     try {
       const res = await this.fetchTextWithStatus(targetUrl);
       if (res.statusCode === 429) {
-        return { cues: [], statusCode: 429, networkError: false };
+        return { cues: [], statusCode: 429, emptyBody: false, networkError: false };
       }
-      if (res.statusCode !== 200 || res.body.trim().length === 0) {
-        return { cues: [], statusCode: res.statusCode, networkError: false };
+      const trimmed = res.body.trim();
+      if (res.statusCode !== 200 || trimmed.length === 0) {
+        return { cues: [], statusCode: res.statusCode, emptyBody: trimmed.length === 0, networkError: false };
       }
       const cues = fmt === 'json3' ? parseJson3Subtitles(res.body) : parseVttSubtitles(res.body);
-      return { cues: cues, statusCode: 200, networkError: false };
+      return { cues: cues, statusCode: 200, emptyBody: false, networkError: false };
     } catch {
-      return { cues: [], statusCode: 0, networkError: true };
+      return { cues: [], statusCode: 0, emptyBody: false, networkError: true };
     }
   }
 
@@ -1517,6 +1619,12 @@ export class AvPlayerController {
     if (json3Res.statusCode === 429) {
       return { cues: [], rateLimited: true, networkError: false };
     }
+    // HTTP 200 空响应是 YouTube 要求 PoToken / 拒绝轨的典型信号；无 token 时再打一次 fmt=vtt
+    // 同样会空回并白耗一次 /api/timedtext 限流配额，直接交由上层进入 PoToken 重试。
+    if (json3Res.statusCode === 200 && json3Res.emptyBody) {
+      Logger.debug(TAG, 'subtitle json3 returned HTTP 200 empty body; skipping redundant vtt probe');
+      return { cues: [], rateLimited: false, networkError: false };
+    }
     Logger.debug(TAG, `subtitle json3 yielded 0 cues (status=${json3Res.statusCode}), falling back to vtt`);
     const vttRes = await this.tryFetchSubtitleFormat(url, 'vtt');
     if (vttRes.cues.length > 0) {
@@ -1527,6 +1635,88 @@ export class AvPlayerController {
       rateLimited: vttRes.statusCode === 429,
       networkError: vttRes.networkError || json3Res.networkError
     };
+  }
+
+  /**
+   * 供外部服务（如客户端字幕翻译降级）复用本控制器的完整字幕拉取管线
+   * （LRU 缓存 + json3/vtt + PoToken + 完整浏览器头）。
+   */
+  public async fetchSubtitleTrackCues(trackUrl: string): Promise<SubtitleCue[]> {
+    const res = await this.fetchAndParseSubtitleTrack(trackUrl);
+    return res.cues;
+  }
+
+  /**
+   * 将外部生成/翻译好的 cue 直接注入当前主/副字幕槽（保持 expectedUrl 选中态与菜单勾选不变）。
+   * 若用户期间已切轨或关闭字幕则静默丢弃并返回 false。
+   */
+  public applyExternalSubtitleCues(
+    expectedUrl: string,
+    cues: SubtitleCue[],
+    isSecondary: boolean,
+    cacheResult: boolean = true
+  ): boolean {
+    if (expectedUrl.length === 0 || cues.length === 0) {
+      return false;
+    }
+    if (isSecondary) {
+      if (this.vm.secondarySubtitleUrl !== expectedUrl) {
+        return false;
+      }
+      this.secondarySubtitleCues = cues;
+      if (cacheResult) {
+        this.putCachedSubtitleCues(this.canonicalizeSubtitleUrl(expectedUrl), cues);
+      }
+      this.updateSubtitleOverlayText(this.vm.currentTime);
+      return true;
+    }
+    if (this.vm.currentSubtitleUrl !== expectedUrl) {
+      return false;
+    }
+    this.subtitleCues = cues;
+    if (cacheResult) {
+      this.putCachedSubtitleCues(this.canonicalizeSubtitleUrl(expectedUrl), cues);
+    }
+    this.updateSubtitleOverlayText(this.vm.currentTime);
+    return true;
+  }
+
+  private isTlangUrl(url: string): boolean {
+    return /[?&]tlang=/.test(url);
+  }
+
+  private tryTlangFallback(
+    url: string,
+    isSecondary: boolean,
+    seq: number,
+    onUnhandled: () => void
+  ): void {
+    const handler = AvPlayerController.subtitleTlangFallbackHandler;
+    if (!handler) {
+      onUnhandled();
+      return;
+    }
+    const videoId = this.curSource.videoId || '';
+    const tracks = this.vm.subtitleTracks.slice();
+    handler(this, videoId, url, tracks, isSecondary).then((handled: boolean) => {
+      const stillCurrent = isSecondary
+        ? (seq === this.secondarySubtitleLoadSeq && url === this.vm.secondarySubtitleUrl)
+        : (seq === this.subtitleLoadSeq && url === this.vm.currentSubtitleUrl);
+      if (!stillCurrent) {
+        return;
+      }
+      if (!handled) {
+        onUnhandled();
+      }
+    }).catch((e: Error) => {
+      Logger.warn(TAG, `tlang fallback handler error: ${e.message || e}`);
+      const stillCurrent = isSecondary
+        ? (seq === this.secondarySubtitleLoadSeq && url === this.vm.secondarySubtitleUrl)
+        : (seq === this.subtitleLoadSeq && url === this.vm.currentSubtitleUrl);
+      if (stillCurrent) {
+        onUnhandled();
+      }
+    });
   }
 
   private async fetchAndParseSubtitleTrack(trackUrl: string): Promise<SubtitleTrackFetchResult> {
@@ -1579,12 +1769,30 @@ export class AvPlayerController {
 
   /** Primary subtitle fetch + parse with one bounded retry on transient network error; stale completions are dropped by seq/url. */
   private loadSubtitleOverlay(url: string, seq: number, isRetry: boolean): void {
+    const isTlang = this.isTlangUrl(url);
+    if (isTlang && AvPlayerController.isTlangRateLimited() && AvPlayerController.subtitleTlangFallbackHandler) {
+      Logger.info(TAG, `subtitle tlang in 429 cooldown; routing straight to fallback url=${url.substring(0, 60)}`);
+      this.tryTlangFallback(url, false, seq, () => {
+        this.resetFailedSubtitleSelection(url);
+        this.notifySubtitleError('rate_limited');
+      });
+      return;
+    }
     this.fetchAndParseSubtitleTrack(url).then((res: SubtitleTrackFetchResult) => {
       if (seq !== this.subtitleLoadSeq || url !== this.vm.currentSubtitleUrl) return;
       if (res.cues.length > 0) {
         this.subtitleCues = res.cues;
         this.updateSubtitleOverlayText(this.vm.currentTime);
         Logger.info(TAG, `subtitle overlay loaded: cues=${this.subtitleCues.length} retry=${isRetry} url=${url.substring(0, 60)}`);
+        return;
+      }
+      if (isTlang && res.rateLimited) {
+        AvPlayerController.noteTlangRateLimited();
+        Logger.warn(TAG, `subtitle tlang hit HTTP 429; entering 15m cooldown and invoking fallback`);
+        this.tryTlangFallback(url, false, seq, () => {
+          this.resetFailedSubtitleSelection(url);
+          this.notifySubtitleError('rate_limited');
+        });
         return;
       }
       if (res.networkError && !res.rateLimited && !isRetry) {
@@ -1617,12 +1825,30 @@ export class AvPlayerController {
 
   /** Secondary subtitle fetch + parse with independent seq guard and shared LRU/json3/vtt/PoToken pipeline. */
   private loadSecondarySubtitleOverlay(url: string, index: number, seq: number, isRetry: boolean): void {
+    const isTlang = this.isTlangUrl(url);
+    if (isTlang && AvPlayerController.isTlangRateLimited() && AvPlayerController.subtitleTlangFallbackHandler) {
+      Logger.info(TAG, `secondary subtitle tlang in 429 cooldown; routing straight to fallback idx=${index}`);
+      this.tryTlangFallback(url, true, seq, () => {
+        this.resetFailedSecondarySubtitleSelection(url);
+        this.notifySubtitleError('rate_limited');
+      });
+      return;
+    }
     this.fetchAndParseSubtitleTrack(url).then((res: SubtitleTrackFetchResult) => {
       if (seq !== this.secondarySubtitleLoadSeq || url !== this.vm.secondarySubtitleUrl) return;
       if (res.cues.length > 0) {
         this.secondarySubtitleCues = res.cues;
         this.updateSubtitleOverlayText(this.vm.currentTime);
         Logger.info(TAG, `secondary subtitle loaded: idx=${index} cues=${this.secondarySubtitleCues.length} retry=${isRetry} url=${url.substring(0, 60)}`);
+        return;
+      }
+      if (isTlang && res.rateLimited) {
+        AvPlayerController.noteTlangRateLimited();
+        Logger.warn(TAG, `secondary subtitle tlang hit HTTP 429; entering 15m cooldown and invoking fallback`);
+        this.tryTlangFallback(url, true, seq, () => {
+          this.resetFailedSecondarySubtitleSelection(url);
+          this.notifySubtitleError('rate_limited');
+        });
         return;
       }
       if (res.networkError && !res.rateLimited && !isRetry) {
@@ -1993,7 +2219,10 @@ export class AvPlayerController {
     const request = http.createHttp();
     try {
       const headers: Record<string, string> = {
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/vtt, text/plain, */*',
+        'Accept-Language': 'en-US,en;q=0.9',
+        'Origin': 'https://www.youtube.com',
         'Referer': 'https://www.youtube.com/',
       };
       // tlang 自动翻译字幕受 YouTube 风控保护，需要登录态头（Cookie + SAPISIDHASH）。
@@ -2884,6 +3113,12 @@ export class AvPlayerController {
     if (state.isPlaying && !this.vm.isPlaying) {
       this.errorRetryCount = 0;
     }
+    if (state.isReady && !state.errorMsg && this.urlExpireRefreshUsed) {
+      // Fresh source reached READY: re-arm the one-shot URL-expired refresh
+      // (PipePipe PlayerErrorHandler clears its Recovery state at STATE_READY).
+      this.urlExpireRefreshUsed = false;
+      Logger.info(TAG, 'url-expired refresh state cleared: fresh source ready');
+    }
 
     if (state.currentTime > 0) {
       this.lastKnownGoodPosition = state.currentTime;
@@ -2959,7 +3194,7 @@ export class AvPlayerController {
     this.vm.errorMsg = state.errorMsg;
 
     if (prevDuration === 0 && this.vm.durationTime > 0) {
-      this.updateAvSessionMetadata(false);
+      this.updateAvSessionMetadata(this.avSessionArtworkPublished);
     }
 
     // 委托给 PlayerStateRelay：状态机 + AVSession + 节流进度
@@ -2983,14 +3218,12 @@ export class AvPlayerController {
 
     // 仅音频等：load 后引擎可能回到默认 vid=auto，仅在刚进入就绪态时重放一次期望值
     // （避免每 100ms 进度回调重复向 MPV 下发 vid=auto 刷屏）。
-    if (state.isReady) {
-      if (!prevReady) {
-        this.applyVideoOutputPreference();
-      }
-      if (!this.avSessionArtworkPublished) {
-        this.avSessionArtworkPublished = true;
-        this.updateAvSessionMetadata(true);
-      }
+    if (state.isReady && !prevReady) {
+      this.applyVideoOutputPreference();
+    }
+    if ((state.isReady || state.isPlaying) && !this.avSessionArtworkPublished) {
+      this.avSessionArtworkPublished = true;
+      this.updateAvSessionMetadata(true);
     }
 
     // 错误监听（手动，需要特殊处理）
@@ -3016,6 +3249,8 @@ export class AvPlayerController {
   private updateLocalTimelineFromState(state: PlaybackState): void {
     const sessionId = this.currentLocalMediaSessionId;
     if (!sessionId) return;
+    // Never feed stale pre-seek time-pos into SABR while MPV is mid-seek.
+    if (state.isSeeking) return;
 
     const actualMs = Math.max(0, Math.round(state.currentTime * 1000));
     if (this.localTimelineAwaitingReady) {
@@ -3048,6 +3283,7 @@ export class AvPlayerController {
   }
 
   private resetPlaybackState(): void {
+    this.avSessionArtworkPublished = false;
     this.subtitleCues = [];
     this.subtitleLoadSeq++;
     this.secondarySubtitleCues = [];
@@ -3128,7 +3364,17 @@ export class AvPlayerController {
   private isUnderServerBackoff(): boolean {
     try {
       const videoId = this.curSource?.videoId || '';
-      return sabrSessionStore.getPlaybackBackoffRemainingMs(videoId.length > 0 ? videoId : undefined) > 0;
+      let ctxKey: string | undefined = undefined;
+      const streams = this.curSource?.streams || [];
+      for (let i = 0; i < streams.length; i++) {
+        const key = streams[i].sabrInfo?.authContextKey || '';
+        if (key.length > 0) {
+          ctxKey = key;
+          break;
+        }
+      }
+      return sabrSessionStore.getPlaybackBackoffRemainingMs(
+        videoId.length > 0 ? videoId : undefined, ctxKey) > 0;
     } catch (e) {
       Logger.warn(TAG, `backoff probe failed: ${e}`);
       return false;
@@ -3215,16 +3461,69 @@ export class AvPlayerController {
     this.handlePlaybackError(synthetic);
   }
 
+  /** Fatal stream error recorded by the active loopback proxy session, if any. */
+  private getActiveSessionStreamError(): 'url_expired' | 'proxy_auth' | '' {
+    const mainError = LocalMediaProxy.getSessionStreamError(this.currentLocalMediaSessionId);
+    if (mainError === 'url_expired' || mainError === 'proxy_auth') {
+      return mainError;
+    }
+    const edlAudioError = LocalMediaProxy.getSessionStreamError(this.currentEdlAudioSessionId);
+    if (edlAudioError === 'url_expired' || edlAudioError === 'proxy_auth') {
+      return edlAudioError;
+    }
+    return '';
+  }
+
+  private reportTerminalPlaybackError(errorMsg: string): void {
+    this.errorRetryCount = 0;
+    this.vm.isBuffering = false;
+    this.vm.errorMsg = errorMsg;
+    this.publishUserVisibleError(errorMsg);
+    this.onErrorNeedsUserAction?.(errorMsg);
+  }
+
   private async handlePlaybackError(state: PlaybackState): Promise<void> {
     if (!this.isActive() || this.isRecovering) return;
-    const category = state.errorCategory || 'unknown';
-    // 使用 lastKnownGoodPosition 而非 this.currentTime，
-    // 因为 error 回调中 player.reset() 会将 currentTime 清零
+    let category: PlaybackErrorCategory = state.errorCategory || 'unknown';
+    // Native ypstream:// reports fatal stream errors in StreamMetrics.errorCategory;
+    // loopback sessions (SABR / RangeProxy fallback) record upstream 403/410/407 on
+    // the DashSession. Either source refines the generic MPV read failure.
+    const sessionError = this.getActiveSessionStreamError();
+    if (sessionError === 'url_expired' || sessionError === 'proxy_auth') {
+      category = sessionError;
+    }
+    // Use lastKnownGoodPosition (player.reset() clears currentTime on error).
     const resumePos = this.lastKnownGoodPosition > 0 ? this.lastKnownGoodPosition : this.vm.currentTime;
 
-    Logger.info(TAG, `handlePlaybackError category=${category} retryCount=${this.errorRetryCount} resumePos=${resumePos.toFixed(2)}s`);
+    Logger.info(TAG, `handlePlaybackError category=${category} retryCount=${this.errorRetryCount} `
+      + `urlExpireRefreshed=${this.urlExpireRefreshUsed} resumePos=${resumePos.toFixed(2)}s`);
 
-    if ((category === 'network' || category === 'url_expired') && this.errorRetryCount < this.MAX_ERROR_RETRIES) {
+    // PipePipe PlayerErrorHandler: proxy auth is terminal, never blind retry.
+    if (category === 'proxy_auth') {
+      Logger.error(TAG, 'handlePlaybackError: proxy authentication required, no auto retry');
+      this.reportTerminalPlaybackError('[PLAYER] PROXY_AUTH_REQUIRED');
+      return;
+    }
+
+    // PipePipe: 403/429 clears cached stream info and rebuilds the source with a
+    // fresh URL once; a repeated rejection after that is terminal instead of
+    // looping on the expired URL.
+    if (category === 'url_expired') {
+      if (!this.urlExpireRefreshUsed && this.onRetryWithFreshStreams) {
+        this.urlExpireRefreshUsed = true;
+        const freshResumePos = this.curSource?.isLive ? 0 : resumePos;
+        Logger.warn(TAG, `url_expired: fresh-stream refresh once resumePos=${freshResumePos.toFixed(2)}s`);
+        this.errorRetryCount = 0;
+        this.onRetryWithFreshStreams(freshResumePos, true);
+        return;
+      }
+      Logger.error(TAG, `url_expired terminal: refreshUsed=${this.urlExpireRefreshUsed} `
+        + `hasCallback=${!!this.onRetryWithFreshStreams}`);
+      this.reportTerminalPlaybackError('[PLAYER] LINK_EXPIRED');
+      return;
+    }
+
+    if (category === 'network' && this.errorRetryCount < this.MAX_ERROR_RETRIES) {
       this.isRecovering = true;
       this.errorRetryCount++;
       try {
@@ -3237,22 +3536,17 @@ export class AvPlayerController {
       return;
     }
 
-    // 同 URL 快速重试已耗尽:升级给 entry 做"重新提取新鲜流 URL + 原地重载"
-    // (PipePipe reloadPlayQueueManager 语义),而不是直接报错/放弃。
+    // Same-URL retries exhausted / other classes: escalate to entry fresh extraction.
     if (this.onRetryWithFreshStreams) {
       const freshResumePos = this.curSource?.isLive ? 0 : resumePos;
-      Logger.info(TAG, `handlePlaybackError: escalate to fresh-stream retry resumePos=${freshResumePos.toFixed(2)}s`);
+      Logger.info(TAG, `handlePlaybackError: escalate to fresh-stream retry `
+        + `resumePos=${freshResumePos.toFixed(2)}s category=${category}`);
       this.errorRetryCount = 0;
       this.onRetryWithFreshStreams(freshResumePos);
       return;
     }
 
-    this.errorRetryCount = 0;
-    const errText = state.errorMsg || this.vm.errorMsg || '[PLAYER] PLAYBACK_FAILED';
-    this.vm.isBuffering = false;
-    this.vm.errorMsg = errText;
-    this.publishUserVisibleError(errText);
-    this.onErrorNeedsUserAction?.(errText);
+    this.reportTerminalPlaybackError(state.errorMsg || this.vm.errorMsg || '[PLAYER] PLAYBACK_FAILED');
   }
 
   private async retryPlayback(resumePos: number): Promise<void> {
@@ -3380,8 +3674,14 @@ export class AvPlayerController {
 
   private updateAvSessionMetadata(includeArtwork: boolean): void {
     const title = this.toPlainText(this.curSource.description) || this.toPlainText(this.curSource.name) || 'YourPipe';
-    this.avSessionManager.setMetadata(title, this.curSource.author || '', this.vm.durationTime,
-      this.curSource.thumbnailUrl, includeArtwork);
+    this.avSessionManager.setMetadata(
+      title,
+      this.curSource.author || '',
+      this.vm.durationTime,
+      this.curSource.thumbnailUrl,
+      includeArtwork,
+      this.curSource.videoId
+    );
   }
 
   private toPlainText(value: ResourceStr): string {

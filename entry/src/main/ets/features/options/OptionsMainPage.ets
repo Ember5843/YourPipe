@@ -1,6 +1,9 @@
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { OptionItem } from '../../common/components/OptionItem';
 import { PlaybackSectionTitle } from '../../common/components/PlaybackSectionTitle';
+import { SECTION_CARD_RADIUS } from '../../common/components/MediaCardTokens';
 import { UIConfig, YourtubeDarkMode } from '../../common/AppState';
+import { ThemeManager } from '../../common/ThemeManager';
 import { PlaybackConfig, VideoQualityCap } from '../../common/PlaybackConfig';
 import { NetworkProxyConfig } from '../../common/NetworkProxyConfig';
 import { AuthAccountStatus, AuthStage } from 'youtube_core';
@@ -36,6 +39,7 @@ interface OptionsMainPageParams {
 @Component
 export struct OptionsMainPage {
   @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('currentColorMode') currentColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @StorageLink('playbackConfig') playbackConfig: PlaybackConfig = new PlaybackConfig();
   @StorageLink('networkProxyConfig') networkProxyConfig: NetworkProxyConfig = new NetworkProxyConfig();
@@ -61,6 +65,13 @@ export struct OptionsMainPage {
     onUpdateClick: () => {},
     onAboutClick: () => {}
   };
+
+  private getOptionIconColor(): string {
+    return ThemeManager.resolveAccent(
+      this.themePrimary,
+      this.currentColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
+    );
+  }
 
   private getItemDisplay(items: LanguagePickerItem[], code: string): ResourceStr {
     const found = items.find((it: LanguagePickerItem): boolean => it.code === code);
@@ -128,195 +139,217 @@ export struct OptionsMainPage {
         }
         .padding({ left: 0, right: 0 })
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.person_crop_circle_fill'),
-            title: $r('app.string.yt_option_data_account'),
-            subtitle: this.getDataAccountSubtitle(),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onDataAccountClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+        ListItemGroup() {
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.person_crop_circle_fill'),
+              title: $r('app.string.yt_option_data_account'),
+              subtitle: this.getDataAccountSubtitle(),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onDataAccountClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.wifi'),
-            title: $r('app.string.yt_option_network'),
-            subtitle: this.networkProxyConfig.subtitle(),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onNetworkClick
-          })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.wifi'),
+              title: $r('app.string.yt_option_network'),
+              subtitle: this.networkProxyConfig.subtitle(),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onNetworkClick
+            })
+          }
         }
-        .padding({ left: 0, right: 0 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_option_group_personalization') })
         }
         .padding({ left: 0, right: 0 })
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.paintpalette_fill'),
-            title: $r('app.string.yt_option_appearance'),
-            subtitle: this.getAppearanceSubtitle(),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onAppearanceClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+        ListItemGroup() {
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.paintpalette_fill'),
+              title: $r('app.string.yt_option_appearance'),
+              subtitle: this.getAppearanceSubtitle(),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onAppearanceClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.globe_and_keyboard'),
-            title: $r('app.string.yt_section_language_region'),
-            subtitle: this.getLanguageAndRegionSubtitle(),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onLanguageClick
-          })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.globe_and_keyboard'),
+              title: $r('app.string.yt_section_language_region'),
+              subtitle: this.getLanguageAndRegionSubtitle(),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onLanguageClick
+            })
+          }
         }
-        .padding({ left: 0, right: 0 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_playback') })
         }
         .padding({ left: 0, right: 0 })
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.play_circle_fill'),
-            title: $r('app.string.yt_section_playback'),
-            subtitle: this.getPlaybackSubtitle(),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onPlaybackClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+        ListItemGroup() {
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.play_circle_fill'),
+              title: $r('app.string.yt_section_playback'),
+              subtitle: this.getPlaybackSubtitle(),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onPlaybackClick
+            })
+          }
 
-        // [DISABLED] P3 AI 字幕设置页入口（端侧识别模型管理）：产品只保留 P0 tlang，代码保留。
-        // 重新启用 = 取消本块及 OptionsMainPage/OptionsSheetHost 内其余 P3 [DISABLED] 注释块。
-        // ListItem() {
-        //   OptionItem({
-        //     icon: $r('sys.symbol.character_on_character'),
-        //     title: $r('app.string.yt_option_ai_subtitle'),
-        //     subtitle: this.getAiSubtitleSubtitle(),
-        //     iconColor: this.themePrimary,
-        //     clickEffectEnabled: this.params.clickEffectEnabled,
-        //     onClickAction: this.params.onAiTranslateClick
-        //   })
-        // }
-        // .padding({ left: 0, right: 0 })
+          // [DISABLED] P3 AI 字幕设置页入口（端侧识别模型管理）：产品只保留 P0 tlang，代码保留。
+          // 重新启用 = 取消本块及 OptionsMainPage/OptionsSheetHost 内其余 P3 [DISABLED] 注释块。
+          // ListItem() {
+          //   OptionItem({
+          //     icon: $r('sys.symbol.character_on_character'),
+          //     title: $r('app.string.yt_option_ai_subtitle'),
+          //     subtitle: this.getAiSubtitleSubtitle(),
+          //     iconColor: $r('sys.color.icon_primary'),
+          //     transparentBackground: true,
+          //     clickEffectEnabled: this.params.clickEffectEnabled,
+          //     onClickAction: this.params.onAiTranslateClick
+          //   })
+          // }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.hand_point_up_tap_fill'),
-            title: $r('app.string.yt_playback_gestures'),
-            subtitle: $r('app.string.yt_option_gesture_control_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onGestureControlClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.hand_point_up_tap_fill'),
+              title: $r('app.string.yt_playback_gestures'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onGestureControlClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.character_textbox'),
-            title: $r('app.string.yt_player_subtitles'),
-            subtitle: $r('app.string.yt_option_subtitle_style_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onSubtitleClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.character_textbox'),
+              title: $r('app.string.yt_player_subtitles'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onSubtitleClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
-            title: $r('app.string.yt_playback_buffer_network'),
-            subtitle: $r('app.string.yt_option_perf_buffer_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onPerformanceClick
-          })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.gauge_with_dots_needle_33percent'),
+              title: $r('app.string.yt_playback_buffer_network'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onPerformanceClick
+            })
+          }
         }
-        .padding({ left: 0, right: 0 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_title') })
         }
         .padding({ left: 0, right: 0 })
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.clock'),
-            title: $r('app.string.yt_exp_title'),
-            subtitle: $r('app.string.yt_exp_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onExperimentalClick
-          })
+        ListItemGroup() {
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.lightbulb_fill'),
+              title: $r('app.string.yt_exp_title'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onExperimentalClick
+            })
+          }
         }
-        .padding({ left: 0, right: 0 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_option_group_others') })
         }
         .padding({ left: 0, right: 0 })
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.questionmark_circle'),
-            title: $r('app.string.yt_option_help'),
-            subtitle: $r('app.string.yt_option_help_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onHelpClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+        ListItemGroup() {
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.questionmark_circle'),
+              title: $r('app.string.yt_option_help'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onHelpClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.doc_plaintext'),
-            title: $r('app.string.yt_option_log'),
-            subtitle: $r('app.string.yt_option_log_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onLogClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.doc_plaintext'),
+              title: $r('app.string.yt_option_log'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onLogClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.download_fill'),
-            title: $r('app.string.yt_about_check_update'),
-            subtitle: $r('app.string.yt_about_check_update_subtitle'),
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onUpdateClick
-          })
-        }
-        .padding({ left: 0, right: 0 })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.download_fill'),
+              title: $r('app.string.yt_about_check_update'),
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onUpdateClick
+            })
+          }
 
-        ListItem() {
-          OptionItem({
-            icon: $r('sys.symbol.info_circle_fill'),
-            title: $r('app.string.yt_option_about'),
-            subtitle: 'v' + getAppVersion().versionName,
-            iconColor: this.themePrimary,
-            clickEffectEnabled: this.params.clickEffectEnabled,
-            onClickAction: this.params.onAboutClick
-          })
+          ListItem() {
+            OptionItem({
+              icon: $r('sys.symbol.info_circle_fill'),
+              title: $r('app.string.yt_option_about'),
+              subtitle: 'v' + getAppVersion().versionName,
+              iconColor: this.getOptionIconColor(),
+              transparentBackground: true,
+              clickEffectEnabled: this.params.clickEffectEnabled,
+              onClickAction: this.params.onAboutClick
+            })
+          }
         }
-        .padding({ left: 0, right: 0 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
         ListItem() {
           Column().height(24)

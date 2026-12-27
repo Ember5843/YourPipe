@@ -11,6 +11,7 @@ import { AppLog } from '../../common/AppLog';
 import { HomeFeedChip, HomeFeedSection } from './model/FeedResult';
 import {
   buildHomeKioskVideoItems,
+  getHomeFeedChipsFromContinuationNodes,
   getHomeFeedChipsFromTabContent,
   getHomeFeedItemsFromTabContent,
   getHomeFeedSectionsFromNodes,
@@ -162,11 +163,14 @@ export class HomeFeedService {
           throw new Error('Empty TV browse continuation response');
         }
         const built = buildTvBrowseVideoItems(response as Record<string, Object>, startId);
+        const tvResp = response as Record<string, Object>;
+        const tvChips = getTvBrowseChips(tvResp);
         const result: KioskPageResult = {
           items: built.items,
           nextPageToken: built.nextPageToken,
-          visitorData: getTvVisitorData(response as Record<string, Object>) || visitorData,
-          source: 'recommended-tv'
+          visitorData: getTvVisitorData(tvResp) || visitorData,
+          source: 'recommended-tv',
+          chips: tvChips.length >= 2 ? tvChips : undefined
         };
         logger.info(`[HomeFeed] stage=next_done source=recommended-tv items=${result.items.length} `
           + `elapsed=${Date.now() - startedAt}ms hasNext=${!!result.nextPageToken}`);
@@ -186,16 +190,23 @@ export class HomeFeedService {
       const parsed = this.parseHomeBrowseContinuationResponse(
         response as Record<string, Object>,
         visitorData,
-        startId
+        startId,
+        useWebAuth
       );
       parsed.source = useWebAuth ? 'recommended-web' : 'kiosk';
+      if (!useWebAuth) {
+        parsed.chips = [];
+      }
       logger.info(`[HomeFeed] stage=next_done source=${parsed.source} items=${parsed.items.length} `
-        + `elapsed=${Date.now() - startedAt}ms hasNext=${!!parsed.nextPageToken}`);
+        + `chips=${parsed.chips?.length ?? 0} elapsed=${Date.now() - startedAt}ms hasNext=${!!parsed.nextPageToken}`);
       return parsed;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       logger.error(`[HomeFeed] stage=next_failed `
         + `elapsed=${Date.now() - startedAt}ms message=${msg}`);
+      if (e instanceof AuthExpiredError) {
+        throw e;
+      }
       throw e instanceof Error ? e : new Error(msg);
     }
   }
@@ -263,14 +274,26 @@ export class HomeFeedService {
     if (!response) {
       throw new Error(`Empty browse response source=${source} browseId=${browseId}`);
     }
-    const parsed = this.parseHomeBrowseInitialResponse(response as Record<string, Object>, startId);
+    const allowChips = withAuth && source.indexOf('recommended') === 0;
+    const parsed = this.parseHomeBrowseInitialResponse(
+      response as Record<string, Object>,
+      startId,
+      allowChips
+    );
     parsed.source = source;
+    if (!allowChips) {
+      parsed.chips = [];
+    }
     logger.info(`[HomeFeed] stage=browse_parsed source=${source} items=${parsed.items.length} `
-      + `elapsed=${Date.now() - startedAt}ms`);
+      + `chips=${parsed.chips?.length ?? 0} elapsed=${Date.now() - startedAt}ms`);
     return parsed;
   }
 
-  private parseHomeBrowseInitialResponse(response: Record<string, Object>, startId: number): KioskPageResult {
+  private parseHomeBrowseInitialResponse(
+    response: Record<string, Object>,
+    startId: number,
+    includeChips: boolean
+  ): KioskPageResult {
     const responseContext = response['responseContext'] as Record<string, Object>;
     const visitorData = (responseContext ? (responseContext['visitorData'] as string) : '') || '';
 
@@ -285,7 +308,7 @@ export class HomeFeedService {
       tabContent = contents;
     }
 
-    const chips = getHomeFeedChipsFromTabContent(tabContent, response);
+    const chips = includeChips ? getHomeFeedChipsFromTabContent(tabContent, response) : [];
     const sections = getHomeFeedSectionsFromTabContent(tabContent, startId, 'LIVE');
     const rawItems: Array<Record<string, Object>> = getHomeFeedItemsFromTabContent(tabContent);
     const built = buildHomeKioskVideoItems(rawItems, startId, 'LIVE');
@@ -302,35 +325,72 @@ export class HomeFeedService {
   private parseHomeBrowseContinuationResponse(
     response: Record<string, Object>,
     visitorData: string,
-    startId: number
+    startId: number,
+    includeChips: boolean
   ): KioskPageResult {
     let items: Array<VideoItem> = [];
     let sections: Array<HomeFeedSection> = [];
     let nextPageToken: string | null = null;
+    let refreshedChips: Array<HomeFeedChip> | undefined = undefined;
+
+    const responseContext = response['responseContext'] as Record<string, Object>;
+    const nextVisitor = (responseContext ? (responseContext['visitorData'] as string) : '') || visitorData;
 
     const actions = response['onResponseReceivedActions'] as Array<Record<string, Object>>;
     if (actions && actions.length > 0) {
-      actions.forEach((action) => {
+      actions.forEach((action: Record<string, Object>) => {
         const append = action['appendContinuationItemsAction'] as Record<string, Object>;
         const reload = action['reloadContinuationItemsCommand'] as Record<string, Object>;
-        const continuationItems = append
-          ? (append['continuationItems'] as Array<Record<string, Object>>)
-          : (reload ? (reload['continuationItems'] as Array<Record<string, Object>>) : undefined);
-        if (!continuationItems || continuationItems.length === 0) {
+        if (reload) {
+          const slot = (reload['slot'] as string) || '';
+          const reloadItems = reload['continuationItems'] as Array<Record<string, Object>>;
+          if (!reloadItems || reloadItems.length === 0) {
+            return;
+          }
+          if (slot === 'RELOAD_CONTINUATION_SLOT_HEADER') {
+            if (includeChips) {
+              const parsedChips = getHomeFeedChipsFromContinuationNodes(reloadItems);
+              if (parsedChips.length >= 2) {
+                refreshedChips = parsedChips;
+              }
+            }
+            return;
+          }
+          const pageSections = getHomeFeedSectionsFromNodes(reloadItems, startId + items.length, 'LIVE');
+          if (pageSections.length > 0) {
+            sections = sections.concat(pageSections);
+          }
+          const expanded = this.expandContinuationItems(reloadItems);
+          const built = buildHomeKioskVideoItems(expanded, startId + items.length, 'LIVE');
+          items = items.concat(built.items);
+          nextPageToken = built.nextPageToken ?? nextPageToken;
           return;
         }
-        const pageSections = getHomeFeedSectionsFromNodes(continuationItems, startId + items.length, 'LIVE');
-        if (pageSections.length > 0) {
-          sections = sections.concat(pageSections);
+        if (append) {
+          const continuationItems = append['continuationItems'] as Array<Record<string, Object>>;
+          if (!continuationItems || continuationItems.length === 0) {
+            return;
+          }
+          const pageSections = getHomeFeedSectionsFromNodes(continuationItems, startId + items.length, 'LIVE');
+          if (pageSections.length > 0) {
+            sections = sections.concat(pageSections);
+          }
+          const expanded = this.expandContinuationItems(continuationItems);
+          const built = buildHomeKioskVideoItems(expanded, startId + items.length, 'LIVE');
+          items = items.concat(built.items);
+          nextPageToken = built.nextPageToken ?? nextPageToken;
         }
-        const expanded = this.expandContinuationItems(continuationItems);
-        const built = buildHomeKioskVideoItems(expanded, startId + items.length, 'LIVE');
-        items = items.concat(built.items);
-        nextPageToken = built.nextPageToken ?? nextPageToken;
       });
     }
 
-    return { items, nextPageToken, visitorData, source: 'kiosk', sections };
+    return {
+      items,
+      nextPageToken,
+      visitorData: nextVisitor,
+      source: 'kiosk',
+      chips: refreshedChips,
+      sections
+    };
   }
 
   private expandContinuationItems(items: Array<Record<string, Object>>): Array<Record<string, Object>> {

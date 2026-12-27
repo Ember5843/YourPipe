@@ -165,12 +165,12 @@ async function routeRequest(
     const segmentName = parts[4];
     if (track === 'video' && session.sabrVideoBuffer) {
       await serveSabrDashSegment(conn, session.sabrVideoBuffer, segmentName,
-        session.video.mimeType || 'video/mp4', method === 'HEAD');
+        session.video.mimeType || 'video/mp4', method === 'HEAD', session);
       return;
     }
     if (track === 'audio' && session.sabrAudioBuffer) {
       await serveSabrDashSegment(conn, session.sabrAudioBuffer, segmentName,
-        session.audio.mimeType || 'audio/mp4', method === 'HEAD');
+        session.audio.mimeType || 'audio/mp4', method === 'HEAD', session);
       return;
     }
   }

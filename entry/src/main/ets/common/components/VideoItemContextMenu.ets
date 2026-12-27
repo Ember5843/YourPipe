@@ -4,7 +4,8 @@ import { VideoItem } from 'youtube_core';
 import { ActionHub } from '../ActionHub';
 import { customAnimationUtil } from '../AnimationUtil';
 import { UIConfig } from '../AppState';
-import { MEDIA_CARD_RADIUS } from './MediaCardTokens';
+import { FONT_CAPTION_M_VP, MEDIA_CARD_RADIUS } from './MediaCardTokens';
+import { DEFAULT_THEME_PRIMARY } from '../ThemeColorUtil';
 
 const SYMBOL_FONT_SIZE: number = 20;
 /** 菜单宽度 268vp：大实心图标指标区 + 标准操作列表。 */
@@ -12,6 +13,7 @@ const MENU_WIDTH_VP: number = 268;
 
 /** 表面特有菜单项（删除记录 / 从队列移除等），追加在标准项之后。 */
 export interface VideoMenuExtraItem {
+  key?: string;
   symbolStartIcon?: SymbolGlyphModifier;
   content: ResourceStr;
   contentColor?: ResourceColor;
@@ -46,7 +48,8 @@ export struct VideoItemContextMenu {
   extraItems: VideoMenuExtraItem[] = [];
   @StorageLink('favorites') favorites: VideoItem[] = [];
   @StorageProp('uiConfig') uiConfig: UIConfig = new UIConfig();
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
+  @State private favoriteBounceTrigger: number = -1;
 
   private getVideoId(): string {
     return (this.video.videoId || '').trim();
@@ -93,25 +96,42 @@ export struct VideoItemContextMenu {
   private hasContextMenuInfo(): boolean {
     return (!!this.video.title && this.video.title.length > 0)
       || (!!this.video.author && this.video.author.length > 0)
-      || this.getStatTiles().length > 0
-      || this.getVideoId().length > 0;
+      || this.getStatTiles().length > 0;
   }
 
   private hasTypeBadges(): boolean {
     return this.video.isLive || this.video.isPremium || this.video.requiresMembership;
   }
 
+  private menuItemKey(item: VideoMenuExtraItem): string {
+    if (item.key && item.key.length > 0) {
+      return item.key;
+    }
+    if (typeof item.content === 'string') {
+      return `extra_${item.content}`;
+    }
+    return `extra_${(item.content as Resource).id}`;
+  }
+
   private getMenuItems(): VideoMenuExtraItem[] {
     const items: VideoMenuExtraItem[] = [];
     if (this.showFavorite) {
       const favorited = this.isFavorited();
+      const favIcon = new SymbolGlyphModifier(favorited ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
+        .fontSize(SYMBOL_FONT_SIZE)
+        .fontColor([favorited ? this.themePrimary : $r('sys.color.icon_primary')]);
+      if (this.uiConfig.isAnimation) {
+        favIcon.symbolEffect(new BounceSymbolEffect(), this.favoriteBounceTrigger);
+      }
       items.push({
-        symbolStartIcon: new SymbolGlyphModifier(favorited ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-          .fontSize(SYMBOL_FONT_SIZE)
-          .fontColor([favorited ? this.themePrimary : $r('sys.color.icon_primary')]),
+        key: 'favorite',
+        symbolStartIcon: favIcon,
         content: favorited ? $r('app.string.yt_action_unfavorite') : $r('app.string.yt_action_favorite'),
         contentColor: favorited ? this.themePrimary : $r('sys.color.font_primary'),
         callback: () => {
+          if (this.uiConfig.isAnimation) {
+            this.favoriteBounceTrigger++;
+          }
           const videoId = this.getVideoId();
           if (videoId) {
             if (favorited) {
@@ -126,6 +146,7 @@ export struct VideoItemContextMenu {
     const channelId = (this.video.channelId || '').trim();
     if (channelId.length > 0) {
       items.push({
+        key: 'author',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.person_crop_circle_fill'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([$r('sys.color.icon_primary')]),
@@ -142,6 +163,7 @@ export struct VideoItemContextMenu {
     }
     if (this.showAudioOnly) {
       items.push({
+        key: 'audio_only',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.earphone'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([$r('sys.color.icon_primary')]),
@@ -153,6 +175,7 @@ export struct VideoItemContextMenu {
     }
     if (this.showDownload) {
       items.push({
+        key: 'download',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.arrowshape_down_to_line_fill'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([$r('sys.color.icon_primary')]),
@@ -164,6 +187,7 @@ export struct VideoItemContextMenu {
     }
     if (this.showShare) {
       items.push({
+        key: 'share',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.share'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([$r('sys.color.icon_primary')]),
@@ -183,7 +207,7 @@ export struct VideoItemContextMenu {
   @Builder
   InfoBadge(label: Resource) {
     Text(label)
-      .fontSize(10)
+      .fontSize(FONT_CAPTION_M_VP)
       .fontColor(this.themePrimary)
       .padding({ left: 6, right: 6, top: 1, bottom: 1 })
       .border({ width: 1, color: this.themePrimary, radius: 4 })
@@ -267,16 +291,6 @@ export struct VideoItemContextMenu {
               .width('100%')
               .margin({ top: 8 })
             }
-
-            if (this.getVideoId().length > 0) {
-              Text(`ID: ${this.getVideoId()}`)
-                .fontSize(10)
-                .fontColor($r('sys.color.font_tertiary'))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .width('100%')
-                .margin({ top: 6 })
-            }
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
@@ -288,7 +302,7 @@ export struct VideoItemContextMenu {
         }
 
         Menu() {
-          ForEach(this.getMenuItems(), (item: VideoMenuExtraItem, idx: number) => {
+          ForEach(this.getMenuItems(), (item: VideoMenuExtraItem) => {
             MenuItem({
               symbolStartIcon: item.symbolStartIcon,
               content: item.content
@@ -299,7 +313,7 @@ export struct VideoItemContextMenu {
               .onClick(() => {
                 item.callback();
               });
-          }, (_item: VideoMenuExtraItem, idx: number) => `menu_${idx}`);
+          }, (item: VideoMenuExtraItem) => this.menuItemKey(item));
         }
         .menuItemDivider({ strokeWidth: LengthMetrics.vp(0.5), color: $r('sys.color.comp_divider') })
         .width('100%')

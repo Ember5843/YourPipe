@@ -44,18 +44,18 @@ export struct OptionsExperimentalPage {
     Row({ space: 12 }) {
       SymbolGlyph(icon)
         .fontSize(24)
-        .fontColor([this.themePrimary])
-        .width(32)
+        .fontColor([$r('sys.color.icon_primary')])
+        .width(24)
 
-      Column({ space: 4 }) {
+      Column({ space: 3 }) {
         Text(title)
-          .fontSize(16)
+          .fontSize($r('sys.float.Body_L'))
           .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.yourtube_text_primary'))
+          .fontColor($r('sys.color.font_primary'))
         Text(subtitle)
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_quaternary'))
-          .maxLines(2)
+          .fontSize($r('sys.float.Body_S'))
+          .fontColor($r('sys.color.font_secondary'))
+          .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       .alignItems(HorizontalAlign.Start)
@@ -64,28 +64,22 @@ export struct OptionsExperimentalPage {
 
       SymbolGlyph($r('sys.symbol.chevron_right'))
         .fontSize(18)
-        .fontColor([$r('app.color.yourtube_icon_hint')])
+        .fontColor([$r('sys.color.icon_fourth')])
 
       Toggle({ type: ToggleType.Switch, isOn: enabled })
         .selectedColor(this.themePrimary)
         .onChange((value: boolean) => onChange(value))
     }
     .width('100%')
-    .constraintSize({ minHeight: 64 })
+    .constraintSize({ minHeight: 60 })
     .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+    .hoverEffect(HoverEffect.Highlight)
   }
 
   build() {
     List({ space: 6 }) {
-      ListItem() {
-        Text($r('app.string.yt_exp_subtitle'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
-          .padding({ left: 16, right: 16, top: 4, bottom: 8 })
-      }
-
-      ListItem() {
-        Column({ space: 0 }) {
+      ListItemGroup() {
+        ListItem() {
           this.PluginRow(
             $r('sys.symbol.clock'),
             $r('app.string.yt_exp_sb_title'),
@@ -99,7 +93,9 @@ export struct OptionsExperimentalPage {
             },
             () => this.params.onNavigate('experimental_sponsorblock')
           )
-          Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+        }
+
+        ListItem() {
           this.PluginRow(
             $r('sys.symbol.star_fill'),
             $r('app.string.yt_exp_da_title'),
@@ -113,7 +109,9 @@ export struct OptionsExperimentalPage {
             },
             () => this.params.onNavigate('experimental_dearrow')
           )
-          Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+        }
+
+        ListItem() {
           this.PluginRow(
             $r('sys.symbol.doc_plaintext'),
             $r('app.string.yt_exp_ai_title'),
@@ -127,7 +125,9 @@ export struct OptionsExperimentalPage {
             },
             () => this.params.onNavigate('experimental_ailist')
           )
-          Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+        }
+
+        ListItem() {
           this.PluginRow(
             $r('sys.symbol.waveform'),
             $r('app.string.yt_exp_hm_title'),
@@ -142,27 +142,26 @@ export struct OptionsExperimentalPage {
             () => this.params.onNavigate('experimental_heatmap')
           )
         }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
       }
-      .padding({ left: 16, right: 16 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(SECTION_CARD_RADIUS)
+      .clip(true)
+      .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
       ListItem() {
-        Column({ space: 4 }) {
-          Text($r('app.string.yt_exp_footer'))
-            .fontSize(11)
-            .fontColor($r('app.color.yourtube_text_disabled'))
-            .textAlign(TextAlign.Center)
-            .width('100%')
-        }
-        .padding({ left: 24, right: 24, top: 16, bottom: 24 })
+        Text($r('app.string.yt_exp_footer'))
+          .fontSize($r('sys.float.Body_S'))
+          .fontColor($r('sys.color.font_tertiary'))
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .padding({ left: 8, right: 8, top: 12, bottom: 24 })
       }
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .edgeEffect(EdgeEffect.Spring)
+    .scrollBar(BarState.Off)
   }
 }
 

@@ -2,6 +2,7 @@ import { SelectOption } from 'mediaservice';
 import { PlaybackSectionTitle } from '../../common/components/PlaybackSectionTitle';
 import { PlaybackSelectRow } from '../../common/components/PlaybackSelectRow';
 import { OptionItem } from '../../common/components/OptionItem';
+import { SECTION_CARD_RADIUS } from '../../common/components/MediaCardTokens';
 import { UIConfig } from '../../common/AppState';
 import { LanguagePickerItem, buildExtendedLanguageItems } from '../../common/components/LanguagePickerDialog';
 import { getTranslationEngineDisplay, LlmTranslateConfig } from '../../common/LlmTranslateConfig';
@@ -107,7 +108,6 @@ export struct OptionsLanguageAndRegionPage {
               title: $r('app.string.yt_setting_content_language'),
               options: this.getContentLangOptions(),
               selectedIndex: this.params.contentLangItems.findIndex(it => it.code === this.uiConfig.searchLanguage),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const code = this.params.contentLangItems[index].code;
@@ -122,7 +122,6 @@ export struct OptionsLanguageAndRegionPage {
               title: $r('app.string.yt_setting_content_region'),
               options: this.getContentCountryOptions(),
               selectedIndex: this.params.contentCountryItems.findIndex(it => it.code === this.uiConfig.searchCountry),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const code = this.params.contentCountryItems[index].code;
@@ -133,9 +132,9 @@ export struct OptionsLanguageAndRegionPage {
           }
         }
         .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(16)
+        .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_content_translation') })
@@ -148,7 +147,6 @@ export struct OptionsLanguageAndRegionPage {
               title: $r('app.string.yt_setting_translation_language'),
               options: this.getTranslationLangItems().map(item => ({ value: item.localizedName } as SelectOption)),
               selectedIndex: Math.max(0, this.getTranslationLangItems().findIndex(it => it.code === this.uiConfig.translationLanguage)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const code = this.getTranslationLangItems()[index].code;
@@ -169,9 +167,9 @@ export struct OptionsLanguageAndRegionPage {
           }
         }
         .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(16)
+        .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
       }
       .width('100%')
       .layoutWeight(1)

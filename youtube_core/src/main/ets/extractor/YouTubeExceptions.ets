@@ -188,3 +188,19 @@ export class StreamDeobfuscationException extends ExtractionException {
     this.name = 'StreamDeobfuscationException';
   }
 }
+
+/**
+ * A SABR-capable player request could not obtain its required PoToken inside
+ * the bounded preparation budget. The caller must not send an unattested
+ * /player request / build an unattested SABR session; it may retry or fall
+ * back to a token-free endpoint once.
+ */
+export class PoTokenUnavailableError extends ExtractionException {
+  readonly contextKey: string;
+
+  constructor(message: string, contextKey: string = '') {
+    super(message);
+    this.name = 'PoTokenUnavailableError';
+    this.contextKey = contextKey;
+  }
+}

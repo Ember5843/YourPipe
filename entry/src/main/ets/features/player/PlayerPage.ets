@@ -16,6 +16,7 @@ import { AppLog } from '../../common/AppLog';
 
 import { uiObserver, window, curves } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { harmonyShare, systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { fileUri, fileIo as fs } from '@kit.CoreFileKit';
@@ -32,10 +33,12 @@ import { PLAYER_HAS_STREAMS_KEY } from '../../common/PlayerReviveSignal';
 import { PlayerInfoPanel } from './components/PlayerInfoPanel';
 import { PiPManager } from './pip/PiPManager';
 import { PlaybackConfig } from '../../common/PlaybackConfig';
+import { UIConfig } from '../../common/AppState';
 import { MediaThumb } from '../../common/components/MediaThumb';
 import { ErrorInfo } from '../../common/model/ErrorInfo';
 import { SabrBackoffNotice } from './components/SabrBackoffNotice';
 import {
+  ErrorRecoveryPlan,
   buildErrorRecoveryPlan,
   executeErrorRecoveryAction,
   snapshotPlaybackAuthAndEndpoint
@@ -51,6 +54,8 @@ const STALE_SESSION_REVIVE_DELAY_MS: number = 6000;
 const MAX_STALE_SESSION_REVIVES: number = 2;
 /** 起播链路还在飞时不能立刻判死（提取可能只是慢）：排一次更长的强制复核，到点仍灰就重进。 */
 const STALE_SESSION_FORCED_DELAY_MS: number = 30000;
+const PLACEHOLDER_SECONDARY_PILL_BG: string = '#2EFFFFFF';
+const PLACEHOLDER_SECONDARY_PILL_BORDER: string = '#4DFFFFFF';
 
 @Component
 export struct VideoPlayerPage {
@@ -118,9 +123,41 @@ export struct VideoPlayerPage {
   @StorageLink('isAudioOnlyMode') @Watch('onAudioOnlyModeChange') isAudioOnlyMode: boolean = false;
   /** 播放设置（含 pipOnReturn） */
   @StorageLink('playbackConfig') playbackConfig: PlaybackConfig = new PlaybackConfig();
+  @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @StorageLink('authStatus') authStatus: AuthAccountStatus = new AuthAccountStatus();
   @StorageProp('isAppBackground') @Watch('onAppBackgroundChange') isAppBackground: boolean = false;
   private preOptionsAuthEndpointSnap: string = '';
+  private cachedRecoveryPlanKey: string = '';
+  private cachedRecoveryPlan: ErrorRecoveryPlan = { actionKind: 'none' };
+
+  private getErrorRecoveryPlan(): ErrorRecoveryPlan {
+    if (!this.errorInfo) {
+      return { actionKind: 'none' };
+    }
+    const s = this.authStatus;
+    const key = `${this.errorInfo.errorCode}|${s.hasCredential}|${s.hasCookieCredential}|${s.hasRefreshToken}|${s.stage}|${s.authEnabled}|${s.useAuthForPlayback}`;
+    if (key !== this.cachedRecoveryPlanKey) {
+      this.cachedRecoveryPlanKey = key;
+      this.cachedRecoveryPlan = buildErrorRecoveryPlan(this.errorInfo.errorCode, this.authStatus);
+    }
+    return this.cachedRecoveryPlan;
+  }
+
+  private isFixedOrientationDevice(): boolean {
+    return deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_2IN1
+      || deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV;
+  }
+
+  private currentSourceAuthContextKey(): string {
+    const streams = this.videoSource.streams || [];
+    for (let i = 0; i < streams.length; i++) {
+      const key = streams[i].sabrInfo?.authContextKey || '';
+      if (key.length > 0) {
+        return key;
+      }
+    }
+    return '';
+  }
   private handleOptionsSheetClosed: () => void = () => {
     const prev = this.preOptionsAuthEndpointSnap;
     this.preOptionsAuthEndpointSnap = '';
@@ -144,6 +181,8 @@ export struct VideoPlayerPage {
   private staleReviveKey: string = '';
   /** Independent playback session ID bound to this PlayerPage instance. */
   private boundSessionId: number = 0;
+  /** Last playerOpenSeq already handled by aboutToAppear or onVideoChange (dedups @Watch). */
+  private handledOpenSeq: number = 0;
   private handleExitFullscreen: () => void = () => {
     this.handleFullScreenExit();
   };
@@ -291,6 +330,9 @@ export struct VideoPlayerPage {
       return true;
     }
     if (this.isManualFullscreen) {
+      if (this.isFixedOrientationDevice()) {
+        return true;
+      }
       return (this.winSize.width > this.winSize.height) === (this.getVideoAspect() >= 1);
     }
     return this.isCrampedFull();
@@ -450,6 +492,7 @@ export struct VideoPlayerPage {
 
   async aboutToAppear(): Promise<void> {
     this.pageDestroyed = false;
+    this.handledOpenSeq = this.openSeq;
     const session = PlayerSession.getInstance();
     this.boundSessionId = session.sessionId;
     this.controller = session.controller;
@@ -517,12 +560,17 @@ export struct VideoPlayerPage {
     const playbackState = this.controller.getPlaybackState();
     this.isLoading = !(playbackState.isBuffered
       || (playbackState.isReady && !playbackState.isBuffering));
-    logger.info(`${TAG} PiP restore attach video=${this.video?.videoId || session.currentVideo?.videoId || cached?.videoId || '(none)'} `
-      + `state=${session.playerState} streams=${this.videoSource.streams?.length ?? 0}`);
-    // Defer completePageRestore one frame so concurrent old-page aboutToDisappear
+    logger.info(`${TAG} Session restore attach video=${this.video?.videoId || session.currentVideo?.videoId || cached?.videoId || '(none)'} `
+      + `state=${session.playerState} streams=${this.videoSource.streams?.length ?? 0} miniBar=${session.isMiniBarActive}`);
+    // Defer restore/miniBar exit one frame so concurrent old-page aboutToDisappear
     // still sees shouldRetainMediaOnPageDisappear() == true.
+    const wasMiniBar = session.isMiniBarActive;
     setTimeout(() => {
-      PiPManager.getInstance().completePageRestore();
+      if (wasMiniBar) {
+        PlayerSession.getInstance().exitMiniBarMode();
+      } else {
+        PiPManager.getInstance().completePageRestore();
+      }
     }, 0);
   }
 
@@ -554,11 +602,17 @@ export struct VideoPlayerPage {
       logger.info(`${TAG} page disappeared for PiP handoff/restore; retaining media session`);
       return;
     }
-    if (session.consumeExplicitPageCloseHandled()) {
-      if (this.boundSessionId === 0 || this.boundSessionId === session.sessionId) {
+    if (session.consumeExplicitPageCloseHandled(this.boundSessionId)) {
+      // Only destroy PiP if no newer independent session has started after our explicit close.
+      const noNewerSessionStarted = this.boundSessionId === 0
+        || session.sessionId === this.boundSessionId
+        || (session.sessionId === this.boundSessionId + 1
+          && !session.currentVideo
+          && session.preparingVideoId.length === 0);
+      if (noNewerSessionStarted) {
         pip.destroy();
       }
-      logger.info(`${TAG} explicit page close already handled`);
+      logger.info(`${TAG} explicit page close already handled boundSession=${this.boundSessionId} curSession=${session.sessionId}`);
       return;
     }
     // Primary session-ownership check: if a newer independent session has already
@@ -585,6 +639,10 @@ export struct VideoPlayerPage {
   }
 
   private onOpenRequested(): void {
+    if (this.pageDestroyed || this.openSeq === this.handledOpenSeq) {
+      return;
+    }
+    this.handledOpenSeq = this.openSeq;
     this.onVideoChange().catch((e: Error) => {
       logger.error(`${TAG} open-request onVideoChange failed: ${e.message || e}`);
       this.isLoading = false;
@@ -597,6 +655,7 @@ export struct VideoPlayerPage {
 
   private async onVideoChange(): Promise<void> {
     if (!this.video) return;
+    this.handledOpenSeq = this.openSeq;
     if (this.isVideoChanging) {
       this.pendingVideoChange = true;
       logger.info(`${TAG} onVideoChange queued: already in progress`);
@@ -642,10 +701,9 @@ export struct VideoPlayerPage {
       this.detailChannelAvatarUrl = this.video.channelAvatarUrl || '';
       this.chapters = [];
       this.videoSource = this.createPendingVideoSource(this.video);
-      const existingPip = PiPManager.getInstance();
-      if (existingPip.isReady && !session.isPiPActive) {
-        existingPip.destroy();
-      }
+      // Keep an existing PiPController alive across in-page video switches (same
+      // XComponentController & session); its aspect ratio updates via updateContentSize()
+      // once the new stream resolves. Avoids stopPiP() errors on idle controllers.
       const newVideoSource = await session.play(this.video);
 
       // Superseded by a newer session/video or destroyed page: drop quietly without
@@ -708,8 +766,9 @@ export struct VideoPlayerPage {
       if (this.pendingVideoChange) {
         this.pendingVideoChange = false;
         setTimeout(() => {
-          if (this.pageDestroyed) {
-            logger.info(`${TAG} pending onVideoChange dropped: page destroyed`);
+          const liveSession = PlayerSession.getInstance();
+          if (this.pageDestroyed || liveSession.isExplicitlyClosedFor(this.boundSessionId)) {
+            logger.info(`${TAG} pending onVideoChange dropped: page destroyed or closed`);
             return;
           }
           this.onVideoChange();
@@ -732,6 +791,10 @@ export struct VideoPlayerPage {
     this.syncPiPAutoStart();
 
     const session = PlayerSession.getInstance();
+    if (this.pageDestroyed || session.isExplicitlyClosedFor(this.boundSessionId)) {
+      logger.info(`${TAG} onPageShow skipped: page destroyed or explicitly closed (boundSession=${this.boundSessionId})`);
+      return;
+    }
     // Restore may land here before aboutToAppear fully binds; never cold-reload
     // while PiP restore retain is active (would re-extract and thrash queue).
     if (session.shouldRetainMediaOnPageDisappear()) {
@@ -739,6 +802,8 @@ export struct VideoPlayerPage {
       this.vm = session.controller.vm;
       if (session.cachedVideoSource && (!this.videoSource.streams || this.videoSource.streams.length === 0)) {
         this.attachRestoredMediaSession(session);
+      } else if (session.isMiniBarActive) {
+        session.exitMiniBarMode();
       } else {
         PiPManager.getInstance().completePageRestore();
       }
@@ -771,6 +836,9 @@ export struct VideoPlayerPage {
       return;
     }
     const session = PlayerSession.getInstance();
+    if (session.isExplicitlyClosedFor(this.boundSessionId)) {
+      return;
+    }
     if (!allowInFlight && (session.hasInFlightPlayback || this.isVideoChanging)) {
       this.scheduleStaleSessionRevive(reason, STALE_SESSION_FORCED_DELAY_MS, true);
       return;
@@ -897,6 +965,10 @@ export struct VideoPlayerPage {
 
   /** 临界阻尼弹簧（damping=1.0，无过冲回弹）：避免全屏收放时 XComponent 过冲抽动。 */
   private animateFullscreenLayout(change: () => void): void {
+    if (!this.uiConfig.isAnimation) {
+      change();
+      return;
+    }
     this.getUIContext().animateTo({ curve: curves.springMotion(0.32, 1.0) }, change);
   }
 
@@ -910,6 +982,8 @@ export struct VideoPlayerPage {
 
     // 仅用户主动全屏：按视频比例锁朝向（默认打开路径不会走到这里）
     const isLandscapeVideo = this.getVideoAspect() >= 1;
+    const orientationAlreadyMatches = (this.winSize.width > this.winSize.height) === isLandscapeVideo;
+    const keepFullscreenOnLockFail = orientationAlreadyMatches || this.isFixedOrientationDevice();
     const targetOrientation = isLandscapeVideo
       ? window.Orientation.LANDSCAPE
       : window.Orientation.PORTRAIT;
@@ -921,7 +995,12 @@ export struct VideoPlayerPage {
     this.windowUtil.setPlayerFullscreenImmersive(true);
     this.windowUtil.enableLandscapeMultiWindow();
     this.windowUtil.setMainWindowOrientation(targetOrientation, undefined, () => {
-      // 锁向失败（如 TV/车机 ROM 不支持）：回滚全屏状态，避免卡在竖屏"全屏"小窗
+      if (keepFullscreenOnLockFail || ((this.winSize.width > this.winSize.height) === isLandscapeVideo)) {
+        logger.info(`${TAG} orientation lock failed on fixed-orientation or matched window; keeping manual fullscreen`);
+        this.publishFullscreenState();
+        return;
+      }
+      // 锁向失败（如不支持旋转且窗口方向与视频比例不匹配）：回滚全屏状态，避免卡在竖屏"全屏"小窗
       logger.warn(`${TAG} orientation lock failed; rolling back manual fullscreen`);
       this.isManualFullscreen = false;
       this.windowUtil.disableLandscapeMultiWindow();
@@ -973,8 +1052,8 @@ export struct VideoPlayerPage {
             .maxLines(3)
             .padding({ left: 24, right: 24 })
 
-          if (buildErrorRecoveryPlan(this.errorInfo.errorCode, this.authStatus).dynamicHint || this.errorInfo.actionHint) {
-            Text(buildErrorRecoveryPlan(this.errorInfo.errorCode, this.authStatus).dynamicHint ?? this.errorInfo.actionHint!)
+          if (this.getErrorRecoveryPlan().dynamicHint || this.errorInfo.actionHint) {
+            Text(this.getErrorRecoveryPlan().dynamicHint ?? this.errorInfo.actionHint!)
               .fontColor('#B3FFFFFF')
               .fontSize(12)
               .textAlign(TextAlign.Center)
@@ -992,15 +1071,15 @@ export struct VideoPlayerPage {
           }
 
           Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center }) {
-            if (buildErrorRecoveryPlan(this.errorInfo.errorCode, this.authStatus).actionKind !== 'none') {
+            if (this.getErrorRecoveryPlan().actionKind !== 'none') {
               Button() {
                 Row({ space: 6 }) {
-                  if (buildErrorRecoveryPlan(this.errorInfo!.errorCode, this.authStatus).actionIcon) {
-                    SymbolGlyph(buildErrorRecoveryPlan(this.errorInfo!.errorCode, this.authStatus).actionIcon!)
+                  if (this.getErrorRecoveryPlan().actionIcon) {
+                    SymbolGlyph(this.getErrorRecoveryPlan().actionIcon!)
                       .fontSize(16)
                       .fontColor([Color.White])
                   }
-                  Text(buildErrorRecoveryPlan(this.errorInfo!.errorCode, this.authStatus).actionLabel!)
+                  Text(this.getErrorRecoveryPlan().actionLabel!)
                     .fontSize(14)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(Color.White)
@@ -1011,8 +1090,9 @@ export struct VideoPlayerPage {
               .backgroundColor(this.themePrimary)
               .borderRadius(18)
               .margin({ left: 6, right: 6, top: 4, bottom: 4 })
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => {
-                const plan = buildErrorRecoveryPlan(this.errorInfo!.errorCode, this.authStatus);
+                const plan = this.getErrorRecoveryPlan();
                 this.preOptionsAuthEndpointSnap = snapshotPlaybackAuthAndEndpoint();
                 executeErrorRecoveryAction(plan.actionKind, this.actionHub, () => {
                   this.retryLoadVideo();
@@ -1033,10 +1113,14 @@ export struct VideoPlayerPage {
               }
               .height(36)
               .padding({ left: 18, right: 18 })
-              .backgroundColor(buildErrorRecoveryPlan(this.errorInfo.errorCode, this.authStatus).actionKind !== 'none'
-                ? '#4DFFFFFF' : this.themePrimary)
+              .backgroundColor(this.getErrorRecoveryPlan().actionKind !== 'none'
+                ? PLACEHOLDER_SECONDARY_PILL_BG : this.themePrimary)
+              .border(this.getErrorRecoveryPlan().actionKind !== 'none'
+                ? { width: 0.5, color: PLACEHOLDER_SECONDARY_PILL_BORDER }
+                : { width: 0, color: Color.Transparent })
               .borderRadius(18)
               .margin({ left: 6, right: 6, top: 4, bottom: 4 })
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => { this.retryLoadVideo(); })
             }
 
@@ -1053,9 +1137,11 @@ export struct VideoPlayerPage {
               }
               .height(36)
               .padding({ left: 18, right: 18 })
-              .backgroundColor('#4DFFFFFF')
+              .backgroundColor(PLACEHOLDER_SECONDARY_PILL_BG)
+              .border({ width: 0.5, color: PLACEHOLDER_SECONDARY_PILL_BORDER })
               .borderRadius(18)
               .margin({ left: 6, right: 6, top: 4, bottom: 4 })
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => { this.openInBrowser(this.errorInfo!.openInBrowserUrl!); })
             }
           }
@@ -1078,14 +1164,17 @@ export struct VideoPlayerPage {
               .padding({ left: 18, right: 18 })
               .backgroundColor(this.themePrimary)
               .borderRadius(18)
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => { this.retryLoadVideo(); })
 
             Button($r('app.string.yt_error_action_account_settings'))
               .height(36)
               .padding({ left: 16, right: 16 })
-              .backgroundColor('#4DFFFFFF')
+              .backgroundColor(PLACEHOLDER_SECONDARY_PILL_BG)
+              .border({ width: 0.5, color: PLACEHOLDER_SECONDARY_PILL_BORDER })
               .fontColor(Color.White)
               .borderRadius(18)
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => {
                 this.preOptionsAuthEndpointSnap = snapshotPlaybackAuthAndEndpoint();
                 this.actionHub.openOptionsTarget('data_account', 'playback_auth');
@@ -1101,6 +1190,7 @@ export struct VideoPlayerPage {
 
           SabrBackoffNotice({
             videoId: this.video?.videoId || this.videoSource.videoId || '',
+            authContextKey: this.currentSourceAuthContextKey(),
             onOpenPlaybackAuthSettings: () => {
               this.preOptionsAuthEndpointSnap = snapshotPlaybackAuthAndEndpoint();
               this.actionHub.openOptionsTarget('data_account', 'playback_auth');
@@ -1140,10 +1230,12 @@ export struct VideoPlayerPage {
     .width(this.isWideLayout() ? this.getInfoPanelWidthVp() : Const.WIDTH_FULL_PERCENT)
     .layoutWeight(this.isWideLayout() ? 0 : 1)
     .height(Const.HEIGHT_FULL_PERCENT)
-    // 挂载/卸载转场：仅在 animateTo 帧内播放（全屏进出），其余场景即时
-    .transition(TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.move(TransitionEdge.END)),
-      TransitionEffect.OPACITY))
+    // 挂载/卸载转场：仅在开启界面动画的 animateTo 帧内播放（全屏进出），其余场景即时
+    .transition(this.uiConfig.isAnimation
+      ? TransitionEffect.asymmetric(
+        TransitionEffect.OPACITY.combine(TransitionEffect.move(TransitionEdge.END)),
+        TransitionEffect.OPACITY)
+      : TransitionEffect.IDENTITY)
   }
 
   // ── 全屏/分屏/挤压铺满态的信息 sheet：CENTER 大面板，与 VideoDetails 的 BOTTOM 内层 sheet 形态错开 ──

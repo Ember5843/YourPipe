@@ -1,21 +1,23 @@
 import { ActionHub } from '../../../common/ActionHub';
 import { customAnimationUtil } from '../../../common/AnimationUtil';
-import { ThemeColorUtil } from '../../../common/ThemeColorUtil';
+import { DEFAULT_THEME_PRIMARY, ThemeColorUtil } from '../../../common/ThemeColorUtil';
 import { SearchChannelItem } from 'youtube_core';
 import { SubscriptionUser } from '../../../common/SubscriptionModel';
 import { UIConfig } from '../../../common/AppState';
+import { resolveResourceStr } from '../../../common/utils/ResourceStrUtil';
+import { CardMenuRect, MenuPlacementUtil } from '../../../common/utils/MenuPlacementUtil';
 import { Callback } from '@ohos.base';
 import { LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import {
+  FONT_CAPTION_M_VP,
   MEDIA_CARD_RADIUS,
-  MEDIA_CARD_SHADOW_OFFSET_Y,
-  MEDIA_CARD_SHADOW_RADIUS,
   MEDIA_META_SIZE,
   MEDIA_TITLE_LINE_HEIGHT,
   MEDIA_TITLE_SIZE
 } from '../../../common/components/MediaCardTokens';
 
 interface ContextMenuItem {
+  key: string;
   symbolStartIcon?: SymbolGlyphModifier;
   content: ResourceStr;
   contentColor?: ResourceColor;
@@ -27,7 +29,7 @@ const MENU_WIDTH_VP: number = 268;
 
 @Component
 export struct ChannelCard {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   @Prop channel: SearchChannelItem;
   @Prop typeLabel: ResourceStr = $r('app.string.yt_label_user');
   @Prop showDescription: boolean = true;
@@ -36,6 +38,7 @@ export struct ChannelCard {
   @StorageProp('uiConfig') uiConfig: UIConfig = new UIConfig();
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @State isShowContextMenu: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
   @State metaRowWidth: number = 0;
 
   /** 估算单行 12fp 文本宽度（vp），用于判断订阅数 + 视频数是否会与右侧按钮冲突。 */
@@ -87,10 +90,14 @@ export struct ChannelCard {
   }
 
   private getActionLabel(): ResourceStr {
-    if (typeof this.forceActionLabel === 'string' && this.forceActionLabel.length > 0) {
+    if (resolveResourceStr(this.forceActionLabel).length > 0) {
       return this.forceActionLabel;
     }
     return this.isSubscribed() ? $r('app.string.yt_action_unsubscribe') : $r('app.string.yt_action_subscribe');
+  }
+
+  private getTypeLabelText(): string {
+    return resolveResourceStr(this.typeLabel);
   }
 
   private handleAction(): void {
@@ -109,6 +116,7 @@ export struct ChannelCard {
     const items: ContextMenuItem[] = [];
     if (this.isSubscribed()) {
       items.push({
+        key: 'unsubscribe',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.minus_circle'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([this.themePrimary]),
@@ -123,6 +131,7 @@ export struct ChannelCard {
       });
     } else {
       items.push({
+        key: 'subscribe',
         symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.plus_circle'))
           .fontSize(SYMBOL_FONT_SIZE)
           .fontColor([$r('sys.color.icon_primary')]),
@@ -133,6 +142,7 @@ export struct ChannelCard {
       });
     }
     items.push({
+      key: 'share',
       symbolStartIcon: new SymbolGlyphModifier($r('sys.symbol.share'))
         .fontSize(SYMBOL_FONT_SIZE)
         .fontColor([$r('sys.color.icon_primary')]),
@@ -218,7 +228,7 @@ export struct ChannelCard {
           .color($r('sys.color.comp_divider'))
 
         Menu() {
-          ForEach(this.getContextMenus(), (item: ContextMenuItem, idx: number) => {
+          ForEach(this.getContextMenus(), (item: ContextMenuItem) => {
             MenuItem({
               symbolStartIcon: item.symbolStartIcon,
               content: item.content
@@ -229,7 +239,7 @@ export struct ChannelCard {
               .onClick(() => {
                 item.callback();
               });
-          }, (_item: ContextMenuItem, idx: number) => `ch_menu_${idx}`);
+          }, (item: ContextMenuItem) => item.key);
         }
         .menuItemDivider({ strokeWidth: LengthMetrics.vp(0.5), color: $r('sys.color.comp_divider') })
         .width('100%')
@@ -262,9 +272,9 @@ export struct ChannelCard {
             .fill(this.channel.thumbnailColor || $r('app.color.yourtube_icon_hint'));
         }
 
-        if (typeof this.typeLabel === 'string' && this.typeLabel.length > 0) {
-          Text(this.typeLabel)
-            .fontSize(8)
+        if (this.getTypeLabelText().length > 0) {
+          Text(this.getTypeLabelText())
+            .fontSize(FONT_CAPTION_M_VP)
             .fontColor($r('app.color.yourtube_text_inverse'))
             .backgroundColor($r('app.color.yourtube_bg_tag'))
             .padding({ left: 4, right: 4, top: 2, bottom: 2 })
@@ -361,25 +371,28 @@ export struct ChannelCard {
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
     .alignItems(VerticalAlign.Top)
     .borderRadius(MEDIA_CARD_RADIUS)
-    .backgroundColor($r('app.color.yourtube_bg_surface'))
-    .shadow({
-      radius: MEDIA_CARD_SHADOW_RADIUS,
-      color: $r('app.color.yourtube_shadow'),
-      offsetX: 0,
-      offsetY: MEDIA_CARD_SHADOW_OFFSET_Y
+    .backgroundColor($r('sys.color.comp_background_list_card'))
+    .hoverEffect(HoverEffect.Highlight)
+    .focusable(true)
+    .focusBox({
+      margin: LengthMetrics.vp(2),
+      strokeColor: ThemeColorUtil.focusStrokeColor(this.themePrimary),
+      strokeWidth: LengthMetrics.vp(2)
     })
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-    .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.06] },
-      placement: Placement.BottomRight,
-      enableArrow: false,
-      backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
-      hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.06] },
+        enableArrow: false,
+        hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), false, false))
     .onClick(() => {
       const channelId = this.getChannelId();
       if (channelId) {

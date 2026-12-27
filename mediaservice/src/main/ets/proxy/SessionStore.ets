@@ -27,6 +27,9 @@ export interface StreamResource {
 
 export type SessionType = 'single' | 'youtube-dual' | 'sabr-dual';
 
+/** Fatal stream error recorded by a local proxy session (consumed by the playback error ladder). */
+export type SessionStreamError = 'url_expired' | 'proxy_auth' | '';
+
 export interface DashSession {
   id: string;
   type: SessionType;
@@ -38,6 +41,8 @@ export interface DashSession {
   audios: StreamResource[];
   hasAudio: boolean;
   stale: boolean;
+  /** Fatal stream error from the upstream (403/410 expired URL, proxy 407). */
+  streamError?: SessionStreamError;
   cancel?: () => void;
   /** SABR lease key for session store release. */
   sabrLeaseKey?: string;

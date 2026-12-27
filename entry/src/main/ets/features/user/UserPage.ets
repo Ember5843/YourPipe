@@ -1,3 +1,4 @@
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { AppLog } from '../../common/AppLog';
 import { AppDataEpoch } from '../../common/AppDataEpoch';
 import { AuthSessionManager } from 'youtube_core';
@@ -12,6 +13,10 @@ import { ChannelInfoService, ChannelProfile } from '../../features/user/ChannelI
 
 import { SubscriptionFeedService } from '../../features/subscription/SubscriptionFeedService';
 import { UIConfig } from '../../common/AppState';
+import { customAnimationUtil } from '../../common/AnimationUtil';
+import { DEFAULT_THEME_PRIMARY, ThemeColorUtil } from '../../common/ThemeColorUtil';
+import { MaterialUtil } from '../../common/utils/MaterialUtil';
+import { CoverAmbientColorService, CoverAmbientPalette } from '../../common/utils/CoverAmbientColorService';
 import { getFeedContentWidthVp, getWideListColumnCount } from '../../common/utils/ListLayoutUtils';
 import { MediaFeedItemSlot, MediaVideoFeed } from '../../common/components/MediaVideoFeed';
 import { FeedDataSource } from '../../common/model/FeedDataSource';
@@ -42,7 +47,8 @@ interface KioskFeedIO {
 
 @Component
 export struct UserPage {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
+  @StorageProp('currentColorMode') currentColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   @Prop channel: SearchChannelItem;
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @Consume('safeAreaTop') safeAreaTop: number = 0;
@@ -83,9 +89,11 @@ export struct UserPage {
   @State isLoadingMorePlaylists: boolean = false;
   @State errorMessagePlaylists: ResourceStr = '';
 
-  @State bannerUrl: string = '';
+  @State @Watch('loadChannelAmbientColor') bannerUrl: string = '';
   @State fullDescription: string = '';
-  @State displayChannel: SearchChannelItem = new SearchChannelItem(0, '', 'Unknown', '', '', '', '', '#CCCCCC');
+  @State displayChannel: SearchChannelItem = new SearchChannelItem(0, '', 'Unknown', '', '', '', '', '');
+  @State private heroAmbientPrimary: string = '';
+  @State private heroAmbientSecondary: string = '';
   @StorageLink('subscriptions') subscriptions: SubscriptionUser[] = [];
 
   /** 频道 banner 高度：宽屏按内容宽分档放大，避免被 Cover 裁成细带 */
@@ -238,7 +246,35 @@ export struct UserPage {
   aboutToAppear() {
     this.pageGeneration++;
     this.displayChannel = this.channel;
+    this.loadChannelAmbientColor();
     this.loadAllContent();
+  }
+
+  private loadChannelAmbientColor(): void {
+    const sourceUrl = (this.bannerUrl || this.displayChannel.avatarUrl || '').trim();
+    if (!sourceUrl) {
+      return;
+    }
+    const key = `ch_${this.getChannelId() || sourceUrl}_${this.bannerUrl ? 'b' : 'a'}`;
+    const generation = this.pageGeneration;
+    const service = CoverAmbientColorService.getInstance();
+    const cached = service.getCached(key);
+    if (cached) {
+      this.heroAmbientPrimary = cached.primaryHex;
+      this.heroAmbientSecondary = cached.secondaryHex;
+      return;
+    }
+    service.extract(key, sourceUrl).then((palette: CoverAmbientPalette | null) => {
+      if (generation !== this.pageGeneration || !palette) {
+        return;
+      }
+      this.heroAmbientPrimary = palette.primaryHex;
+      this.heroAmbientSecondary = palette.secondaryHex;
+    }).catch(() => undefined);
+  }
+
+  private isDarkMode(): boolean {
+    return this.currentColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
   }
 
   private pageGeneration: number = 0;
@@ -307,7 +343,7 @@ export struct UserPage {
           videoCountText,
           profile.avatarUrl || this.displayChannel.avatarUrl || '',
           profile.description || this.displayChannel.description || '',
-          this.displayChannel.thumbnailColor || this.channel.thumbnailColor || '#CCCCCC',
+          this.displayChannel.thumbnailColor || this.channel.thumbnailColor || '',
           handle
         );
         this.displayChannel = next;
@@ -608,13 +644,13 @@ export struct UserPage {
       if (this.bannerUrl && this.bannerUrl.length > 0) {
         Image(this.bannerUrl)
           .width('100%')
-          .height(this.getBannerHeightVp())
+          .height(this.getBannerHeightVp() + this.safeAreaTop + TITLE_BAR_HEIGHT)
           .objectFit(ImageFit.Cover)
           .backgroundColor(this.displayChannel.thumbnailColor || $r('app.color.yourtube_icon_hint'))
       } else {
         Rect()
           .width('100%')
-          .height(this.getBannerHeightVp())
+          .height(this.getBannerHeightVp() + this.safeAreaTop + TITLE_BAR_HEIGHT)
           .fill(this.displayChannel.thumbnailColor || $r('app.color.yourtube_icon_hint'))
       }
 
@@ -669,11 +705,15 @@ export struct UserPage {
         .alignItems(HorizontalAlign.Start)
 
         Button(this.isSubscribed() ? $r('app.string.yt_action_unsubscribe') : $r('app.string.yt_action_subscribe'))
+          .type(ButtonType.Capsule)
           .fontSize(12)
+          .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.yourtube_text_inverse'))
           .backgroundColor(this.isSubscribed() ? $r('app.color.yourtube_button_disabled') : this.themePrimary)
-          .height(28)
-          .padding({ left: 10, right: 10 })
+          .height(30)
+          .padding({ left: 12, right: 12 })
+          .hoverEffect(HoverEffect.Highlight)
+          .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
           .onClick(() => {
             this.handleSubscription();
           })
@@ -681,6 +721,14 @@ export struct UserPage {
       .width('100%')
       .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .alignItems(VerticalAlign.Center)
+      .linearGradient(this.uiConfig.coverAmbientGlowEnabled && this.heroAmbientPrimary.length > 0 ? {
+        direction: GradientDirection.Bottom,
+        colors: [
+          [ThemeColorUtil.withAlpha(this.heroAmbientPrimary, this.isDarkMode() ? '54' : '30'), 0.0],
+          [ThemeColorUtil.withAlpha(this.heroAmbientSecondary || this.heroAmbientPrimary, this.isDarkMode() ? '1F' : '12'), 0.65],
+          ['#00000000', 1.0]
+        ]
+      } : undefined)
     }
     .width('100%')
     .backgroundColor($r('app.color.yourtube_bg_surface'))
@@ -802,14 +850,12 @@ export struct UserPage {
         }
         .width('100%')
         .padding(16)
-        .backgroundColor($r('app.color.yourtube_bg_surface'))
+        .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(12)
-        //.shadow({ radius: 4, color: $r('app.color.yourtube_shadow'), offsetX: 0, offsetY: 2 })
-        //.margin({ left: 12, right: 12, top: 0, bottom: 12 })
       }
       .width('100%')
       .backgroundColor($r('app.color.yourtube_bg_page'))
-      .padding({ top: 8 })
+      .padding({ left: 16, right: 16, top: 8, bottom: 16 })
     }
     .width('100%')
     .height('100%')
@@ -825,8 +871,6 @@ export struct UserPage {
       Stack({ alignContent: Alignment.Top }) {
         Scroll(this.scrollerForScroll) {
           Column() {
-            // 顶部内容退避区域：避让状态栏 + 标题栏（与主页一致）
-            Row().width('100%').height(this.safeAreaTop + TITLE_BAR_HEIGHT)
             this.UserInfoSection()
             Tabs({
               barPosition: BarPosition.Start
@@ -882,8 +926,8 @@ export struct UserPage {
             .barMode(BarMode.Fixed, { nonScrollableLayoutStyle: LayoutStyle.ALWAYS_CENTER })
             .barWidth('100%')
             .barBackgroundColor($r('app.color.yourtube_bg_surface'))
-            .onChange((index: number) => {
-              this.activeTabIndex = index;
+            .onAnimationStart((_index: number, targetIndex: number) => {
+              this.activeTabIndex = targetIndex;
             })
           }
         }
@@ -905,7 +949,9 @@ export struct UserPage {
       onBack: () => {
         this.actionHub.closePage();
       },
+      immersiveHero: true,
       immersiveShadow: true,
+      materialEffect: MaterialUtil.getSystemMaterialEffect(),
       avoidLayoutSafeArea: true,
       menus: [
         buildTitleMenu($r('sys.symbol.share'), $r('app.string.yt_action_share'), () => {
@@ -914,6 +960,7 @@ export struct UserPage {
       ]
     }))
     .bindToScrollable([this.scrollerForScroll])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.actionHub.closePage();
       return true;

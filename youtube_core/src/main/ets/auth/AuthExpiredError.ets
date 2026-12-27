@@ -14,6 +14,21 @@ export class AuthExpiredError extends Error {
 }
 
 /**
+ * The credential state behind an in-flight operation was replaced (login/logout/
+ * account switch) before the request could use its captured snapshot. The
+ * operation must stop instead of sending old body/token with new credentials.
+ */
+export class AuthContextStaleError extends Error {
+  readonly contextKey: string;
+
+  constructor(message: string, contextKey: string = '') {
+    super(message);
+    this.name = 'AuthContextStaleError';
+    this.contextKey = contextKey;
+  }
+}
+
+/**
  * 判定一次响应是否属于"登录凭据被拒"：
  * - HTTP 401；
  * - 响应体 error 对象 code===16 或 status==='UNAUTHENTICATED'。

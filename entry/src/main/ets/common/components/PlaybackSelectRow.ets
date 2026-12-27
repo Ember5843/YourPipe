@@ -1,10 +1,13 @@
 import { SelectOption } from 'mediaservice';
 import { ThemeColorUtil } from '../ThemeColorUtil';
+import { MaterialUtil } from '../utils/MaterialUtil';
 import { HelpBubbleContent } from './HelpBubbleContent';
+import { SECTION_CARD_RADIUS } from './MediaCardTokens';
 
 @Component
 export struct PlaybackSelectRow {
   @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('immersiveMaterialLevel') immersiveMaterialLevel: string = 'adaptive';
   @Prop title: ResourceStr;
   @Prop helpText: ResourceStr = '';
   @Prop @Watch('onForcePopupChange') forceShowPopup: boolean = false;
@@ -12,7 +15,7 @@ export struct PlaybackSelectRow {
   @Prop @Watch('onSelectedIndexChange') selectedIndex: number;
   @State selectedValue: string = '';
   @State private showHelpPopup: boolean = false;
-  @Prop fontColor: ResourceColor = '#E53935';
+  @Prop fontColor: ResourceColor = $r('sys.color.font_secondary');
   @Prop transparentBackground: boolean = false;
   onChange?: (index: number) => void;
   onPopupClosed?: () => void;
@@ -81,7 +84,7 @@ export struct PlaybackSelectRow {
     Row() {
       Row({ space: 6 }) {
         Text(this.title)
-          .fontSize(15)
+          .fontSize($r('sys.float.Body_L'))
           .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary'))
           .constraintSize({ maxWidth: '85%' })
@@ -115,13 +118,15 @@ export struct PlaybackSelectRow {
       Select(this.options)
         .selected(this.selectedIndex >= 0 ? this.selectedIndex : 0)
         .value($$this.selectedValue)
-        .font({ size: 14 })
-        .fontColor(this.fontColor)
-        .selectedOptionFont({ size: 14 })
+        .menuAlign(MenuAlignType.END)
+        .attributeModifier(MaterialUtil.createSelectMenuModifier(this.immersiveMaterialLevel))
+        .font({ size: $r('sys.float.Body_M') })
+        .fontColor($r('sys.color.font_secondary'))
+        .selectedOptionFont({ size: $r('sys.float.Body_M') })
         .selectedOptionFontColor(this.themePrimary)
         .selectedOptionBgColor(ThemeColorUtil.selectedBackground(this.themePrimary))
         .optionBgColor(Color.Transparent)
-        .optionFont({ size: 14 })
+        .optionFont({ size: $r('sys.float.Body_M') })
         .backgroundColor(Color.Transparent)
         .onSelect((index: number) => {
           // 父级改了 selectedIndex（预设套用 / 组合回推）也会触发 onSelect。
@@ -138,7 +143,8 @@ export struct PlaybackSelectRow {
     .width('100%')
     .constraintSize({ minHeight: 56 })
     .padding({ left: 16, right: 8, top: 4, bottom: 4 })
-    .borderRadius(this.transparentBackground ? 0 : 16)
+    .borderRadius(this.transparentBackground ? 0 : SECTION_CARD_RADIUS)
     .backgroundColor(this.transparentBackground ? Color.Transparent : $r('sys.color.comp_background_list_card'))
+    .hoverEffect(HoverEffect.Highlight)
   }
 }

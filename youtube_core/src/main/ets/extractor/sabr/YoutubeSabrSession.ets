@@ -15,8 +15,7 @@ import { SabrPoTokenProvider } from './SabrPoTokenProvider';
 import { SabrServerEpoch } from './SabrServerEpoch';
 import { BuiltinSabrSessionPolicy } from './policy/BuiltinSabrSessionPolicy';
 import {
-  SABR_MAX_ATTESTATION_IDENTITY_ROTATIONS,
-  SABR_MAX_PO_TOKEN_REFRESHES,
+  SABR_MAX_CONSECUTIVE_ATTESTATION_PENDING,
   SABR_MAX_RELOADS_PER_SESSION,
   SabrControlAction,
   SabrPolicyContext,
@@ -177,10 +176,7 @@ export class YoutubeSabrSession {
    */
   private emptyPumpStreak: number = 0;
   private consecutiveIntegrityFailures: number = 0;
-  /** ROTATE_IDENTITY attempts (session-scoped, survives an epoch reset). */
-  private attestationRotations: number = 0;
   private consecutiveAttestationPending: number = 0;
-  private poTokenWarmup?: Promise<boolean>;
   /** Equivalent googlevideo host variants (index 0 = current URL, preserved). */
   private hostCandidates: string[] = [];
   private hostCandidateIndex: number = 0;
@@ -223,6 +219,17 @@ export class YoutubeSabrSession {
     this.infoReloader = infoReloader;
     this.epoch = new SabrServerEpoch(info.serverAbrStreamingUrl);
     this.streamState = new YoutubeSabrStreamState(audioFormat, videoFormat, this.epoch, info.isPostLive);
+    // PipePipe SabrSessionHelper parity: the UMP rail is attested from its very
+    // first POST with the token the /player request carried. An unattested
+    // session gets media for a short grace period and is then refused with
+    // status 3 + backoff on every request.
+    if (info.poToken && info.poToken.length > 0) {
+      this.streamState.setPoToken(info.poToken);
+      logger.info(`[SABR] session token attached bytes=${info.poToken.length} `
+        + `ctx=${info.authContextKey || '(unset)'}`);
+    } else {
+      logger.warn('[SABR] session created WITHOUT a PO token — the server will refuse it');
+    }
     this.hostCandidates = YoutubeSabrSession.buildHostCandidates(info.serverAbrStreamingUrl);
     this.hostCandidateIndex = 0;
   }
@@ -245,14 +252,25 @@ export class YoutubeSabrSession {
 
   setPlayHeadMs(ms: number): void {
     this.playHeadMs = Math.max(0, ms);
-    // PipePipe continuously feeds the real player position into SABR. Keep the request player
-    // time moving after a seek instead of leaving prepareForSeek's target override frozen for the
-    // rest of the session.
-    this.streamState.setPlayerTimeMsOverride(this.playHeadMs);
+    // playHeadMs is strictly for local segment-cache eviction (evictTrackIfNeeded).
+    // NEVER overwrite streamState.playerTimeMsOverride with wall-clock player time:
+    // during read-ahead or seek, MPV's currentTime lags behind or predates the
+    // demanded segment, which makes YouTube see bufferedEndMs >> playerTimeMs and
+    // throttle with NEXT_REQUEST_POLICY { backoffTimeMs: 2000 }. PipePipe always
+    // sets playerTimeMs to the demanded segment's exact timeline startMs instead.
     if (this.lastPlayHeadLogMs < 0 || Math.abs(this.playHeadMs - this.lastPlayHeadLogMs) >= 30000) {
-      logger.debug(`[SABR] player time positionMs=${Math.floor(this.playHeadMs)}`);
+      logger.debug(`[SABR] playHead positionMs=${Math.floor(this.playHeadMs)}`);
       this.lastPlayHeadLogMs = this.playHeadMs;
     }
+  }
+
+  /**
+   * Configure per-track read-ahead byte budget hint (ClientAbrState fields 74/75).
+   * Playback uses 1 (PipePipe PR #132/#137) for fast, small batches; offline
+   * download leaves it 0 for maximum throughput.
+   */
+  setBufferByteBudget(bytes: number): void {
+    this.streamState.setBufferByteBudget(bytes);
   }
 
   close(): void {
@@ -331,6 +349,24 @@ export class YoutubeSabrSession {
 
   isInBackoff(): boolean {
     return this.getBackoffRemainingMs() > 0;
+  }
+
+  /**
+   * Token currently attached to the UMP streamerContext (undefined when none).
+   * The coordinator reads it to invalidate the minter that produced it.
+   */
+  getPoToken(): Uint8Array | undefined {
+    return this.streamState.getRawPoToken();
+  }
+
+  /**
+   * Replace the session token (PipePipe `session.setPoToken(minted)` in
+   * SabrAttestationRetryHandler). The caller must have reset the protocol
+   * state first — the old cookie / contexts belong to the refused epoch.
+   */
+  setPoToken(token: Uint8Array): void {
+    this.streamState.setPoToken(token);
+    this.consecutiveAttestationPending = 0;
   }
 
   /** True only when initialization metadata proves the requested media sequence is past EOF. */
@@ -416,6 +452,9 @@ export class YoutubeSabrSession {
           continue;
         }
         if (decoded.abortedForSeek) {
+          if (!request.initSegment && requestFormat) {
+            this.positionStreamForRequest(request, requestFormat, requestTargetMs);
+          }
           if (seekAbortRetries < 6) {
             seekAbortRetries++;
             attempt--;
@@ -432,12 +471,6 @@ export class YoutubeSabrSession {
           attempt--;
           continue;
         }
-        // Track the attestation-pending streak before the policy sees the response.
-        if (decoded.isNoMediaResponse() && decoded.isAttestationPending()) {
-          this.consecutiveAttestationPending++;
-        } else {
-          this.consecutiveAttestationPending = 0;
-        }
         // SABR can send later segments while leaving the exact requested sequence as a hole
         // (e.g. slight boundary skew on fallback timeline). Allow up to 3 progressive
         // single-track step-backs (seq, seq-1, seq-2) so we never loop 10x on the same POST.
@@ -451,39 +484,19 @@ export class YoutubeSabrSession {
         const policyCtx: SabrPolicyContext = {
           phase: 'fetch',
           redirectCount: this.epoch.redirectCount,
-          poTokenRefreshes: this.epoch.poTokenRefreshes,
           consecutiveNoMedia: this.consecutiveNoMedia,
           policyOnly: policyOnly,
-          hasPoToken: !!this.streamState.getRawPoToken(),
-          hasPoTokenProvider: !!this.poTokenProvider,
           requestKey: key,
           holeRecoveryAvailable: holeRecoveryAvailable,
           policyRecoveryAvailable: policyRecoveryAvailable,
           reloads: this.epoch.reloads,
-          attestationRotations: this.attestationRotations,
           consecutiveAttestationPending: this.consecutiveAttestationPending,
-          hasInfoReloader: !!this.infoReloader,
-          canRotateIdentity: !!this.poTokenProvider
-            && !!this.poTokenProvider.invalidatePoTokenIdentity
+          hasInfoReloader: !!this.infoReloader
         };
         const actions = this.policy.evaluate(decoded, policyCtx);
         for (const action of actions) {
           if (action.type === 'fail') {
             throw new SabrProtocolException(action.message, action.kind);
-          }
-          if (action.type === 'apply_po_token') {
-            const applied = await this.applyPoTokenForProtectedResponse();
-            if (applied) {
-              break;
-            }
-            continue; // No PO yet: the chain's next action decides the fallback.
-          }
-          if (action.type === 'rotate_identity') {
-            const rotated = await this.executeRotateIdentity();
-            if (rotated) {
-              break;
-            }
-            continue;
           }
           // 'reload_player' never reaches the fetch phase: the pump policy decides
           // and executes it for every response (see pumpOnceLocked).
@@ -523,7 +536,10 @@ export class YoutubeSabrSession {
             policyOnly++;
             break;
           }
-          // 'continue' / 'retry': nothing to execute; the fetch loop pumps again.
+          // 'continue' / 'retry': re-anchor playerTimeMs to this demand before pumping again.
+          if (!request.initSegment && requestFormat) {
+            this.streamState.setPlayerTimeMsOverride(requestTargetMs);
+          }
           break;
         }
       }
@@ -535,47 +551,64 @@ export class YoutubeSabrSession {
 
   /**
    * Align streamState with an explicit segment demand before pumping (PipePipe SabrMediaBridge parity).
-   * Handles forward jumps, two-track backward seeks, and single-track holes without letting a
-   * missing audio segment wipe video bufferedRanges (or vice versa).
+   * Always sets playerTimeMs to the demanded segment's exact timeline startMs and handles forward
+   * gaps, two-track backward seeks, and single-track holes without clearing playbackCookie or
+   * letting a missing audio segment wipe video bufferedRanges (or vice versa).
    */
   private positionStreamForRequest(
     request: SabrSegmentRequest,
     requestFormat: YoutubeSabrFormatMeta,
     requestTargetMs: number
   ): void {
-    const cachedTailSequence = this.getMaxCachedSequence(request.itag);
-    // DASH normally asks for the segment immediately after the cached tail as read-ahead.
-    // Audio segments are ~10s long, so a time-only +8s test misclassified normal audio prefetch.
-    const sequentialReadAhead = cachedTailSequence > 0
-      && request.sequenceNumber <= cachedTailSequence + 1;
-    if (!sequentialReadAhead
-      && requestTargetMs > this.streamState.getBufferedEndMs(requestFormat) + 8000) {
-      this.prepareForForwardJump(requestTargetMs);
-      this.abortActivePumpForSeek('forward_jump');
-      return;
-    }
     const lastSeq = this.streamState.getLastSequence(requestFormat);
-    if (lastSeq >= request.sequenceNumber) {
-      // Track already advertised at/past this sequence, yet it is absent from cache.
-      const companion = requestFormat === this.audioFormat ? this.videoFormat : this.audioFormat;
-      const companionHasNear = this.hasCachedMediaNear(companion.itag, requestTargetMs);
-      const companionEndMs = this.streamState.getBufferedEndMs(companion);
-      if (!companionHasNear && requestTargetMs + 8000 < companionEndMs) {
-        // Genuine two-track backward seek: rewind both tracks so one POST fetches both.
-        this.prepareForRewind(requestTargetMs);
-        this.abortActivePumpForSeek('backward_seek');
+    const companion = requestFormat === this.audioFormat ? this.videoFormat : this.audioFormat;
+    const companionHasNear = this.hasCachedMediaNear(companion.itag, requestTargetMs);
+    const companionEndMs = this.streamState.getBufferedEndMs(companion);
+
+    if (request.sequenceNumber > lastSeq + 1) {
+      // Forward gap (no +8s dead-zone): jump both tracks when companion is also far behind,
+      // otherwise reposition only this track to exact seq - 1.
+      if (!companionHasNear && requestTargetMs > companionEndMs + 5000) {
+        this.prepareForForwardJump(requestTargetMs, requestFormat, request.sequenceNumber);
+        this.abortActivePumpForSeek('forward_jump');
       } else {
-        // Single-track hole / initial seq=1 probe: reposition ONLY this track.
         this.seekEpoch++;
         this.consecutiveNoMedia = 0;
         this.streamState.prepareForMissingSegment(requestFormat, request.sequenceNumber);
-        if (this.pumpBusy && Math.abs(this.activePumpPlayerTimeMs - requestTargetMs) > 15000) {
+        if (this.pumpBusy && Math.abs(this.activePumpPlayerTimeMs - requestTargetMs) > 10000) {
+          this.abortActivePumpForSeek('forward_reposition');
+        }
+        logger.info(`[SABR] position track forward itag=${request.itag} seq=${request.sequenceNumber} `
+          + `targetMs=${requestTargetMs} lastSeq=${lastSeq}`);
+      }
+      return;
+    }
+
+    if (lastSeq >= request.sequenceNumber) {
+      // Track already advertised at/past this sequence, yet it is absent from cache.
+      if (!companionHasNear && requestTargetMs + 5000 < companionEndMs) {
+        // Genuine two-track backward seek: rewind both tracks so one POST fetches both.
+        this.prepareForRewind(requestTargetMs, requestFormat, request.sequenceNumber);
+        this.abortActivePumpForSeek('backward_seek');
+      } else {
+        // Single-track hole / second track of concurrent seek / initial seq=1 probe:
+        // reposition ONLY this track to exact seq - 1.
+        this.seekEpoch++;
+        this.consecutiveNoMedia = 0;
+        this.streamState.prepareForMissingSegment(requestFormat, request.sequenceNumber);
+        if (this.pumpBusy && Math.abs(this.activePumpPlayerTimeMs - requestTargetMs) > 10000) {
           this.abortActivePumpForSeek('reposition');
         }
         logger.info(`[SABR] position track itag=${request.itag} seq=${request.sequenceNumber} `
           + `targetMs=${requestTargetMs} lastSeq=${lastSeq}`);
       }
+      return;
     }
+
+    // Normal sequential read-ahead (seq === lastSeq + 1):
+    // Keep playerTimeMs aligned with the demanded segment's exact timeline startMs so
+    // YouTube sees bufferedEndMs ≈ playerTimeMs and never throttles with 2s backoff.
+    this.streamState.setPlayerTimeMsOverride(requestTargetMs);
   }
 
   private startBackgroundPump(): Promise<SabrDecodedResponse> {
@@ -755,7 +788,7 @@ export class YoutubeSabrSession {
       let firstSegmentLogged = false;
       const processor = new SabrPartProcessor(
         (segment: SabrMediaSegment) => {
-          this.ingestAndCacheSegment(segment);
+          this.ingestAndCacheSegment(segment, this.seekEpoch !== startSeekEpoch);
           if (!segment.header.initSegment && segment.header.sequenceNumber >= 0) {
             const values = deliveredSeq.get(segment.header.itag) ?? [];
             values.push(segment.header.sequenceNumber);
@@ -834,23 +867,33 @@ export class YoutubeSabrSession {
         + `${issues.join(',')} — retrying`);
     }
 
+    // PipePipe handleControlResponse: attestation PENDING (status==2) without
+    // media is counted, never re-minted — three in a row end the session.
+    // status==3 is terminal and decided by the policy below.
+    if (decoded.isAttestationPending() && decoded.isNoMediaResponse()) {
+      this.consecutiveAttestationPending++;
+      logger.info(`[SABR] attestation pending no-media count=${this.consecutiveAttestationPending}`);
+      if (this.consecutiveAttestationPending >= SABR_MAX_CONSECUTIVE_ATTESTATION_PENDING) {
+        throw new SabrProtocolException(
+          `SABR attestation remained pending without media for `
+          + `${this.consecutiveAttestationPending} consecutive responses: `
+          + decoded.summarizeNoMediaResponse(), 'attestation_required');
+      }
+    } else {
+      this.consecutiveAttestationPending = 0;
+    }
+
     const pumpCtx: SabrPolicyContext = {
       phase: 'pump',
       redirectCount: this.epoch.redirectCount,
-      poTokenRefreshes: this.epoch.poTokenRefreshes,
       consecutiveNoMedia: this.consecutiveNoMedia,
       policyOnly: 0,
-      hasPoToken: !!this.streamState.getRawPoToken(),
-      hasPoTokenProvider: !!this.poTokenProvider,
       requestKey: '',
       holeRecoveryAvailable: false,
       policyRecoveryAvailable: false,
       reloads: this.epoch.reloads,
-      attestationRotations: this.attestationRotations,
       consecutiveAttestationPending: this.consecutiveAttestationPending,
-      hasInfoReloader: !!this.infoReloader,
-      canRotateIdentity: !!this.poTokenProvider
-        && !!this.poTokenProvider.invalidatePoTokenIdentity
+      hasInfoReloader: !!this.infoReloader
     };
     const actions = this.policy.evaluate(decoded, pumpCtx);
 
@@ -883,12 +926,10 @@ export class YoutubeSabrSession {
     }
 
     const seekChangedDuringPost = this.seekEpoch !== startSeekEpoch;
-    this.streamState.ingest(decoded);
-    if (seekChangedDuringPost) {
-      // A seek repositioned the stream while this pre-seek response was finishing;
-      // do not let the stale pre-seek playbackCookie contaminate the next seek POST.
-      this.streamState.clearPlaybackCookie();
-    }
+    // Always absorb server control state (playbackCookie, sabrContexts, formatMeta),
+    // but skip stale pre-seek mediaHeaders/segments when a seek repositioned streamState
+    // mid-POST. Never wipe playbackCookie on seek (PipePipe parity).
+    this.streamState.ingest(decoded, seekChangedDuringPost);
     // PipePipe updateBackoff applies to EVERY response (media or not) and a
     // server backoff above the limit is fatal — media must not silently
     // discard a cooldown the server attached to it.
@@ -899,7 +940,6 @@ export class YoutubeSabrSession {
 
     if (decoded.segmentCount > 0) {
       this.epoch.redirectCount = 0;
-      this.epoch.poTokenRefreshes = 0;
       // PipePipe handleControlResponse resets BOTH episode counters when media
       // arrives (redirectCount + reloads) — except on a response that itself
       // carried the reload request (the reload check returns before the reset
@@ -912,9 +952,6 @@ export class YoutubeSabrSession {
       this.consecutiveAttestationPending = 0;
       this.continuousBackoffMs = 0;
       this.continuousNoProgressMs = 0;
-      if (decoded.streamProtectionStatus >= 2 && !this.streamState.getRawPoToken()) {
-        this.startPoTokenWarmup();
-      }
     } else {
       this.consecutiveNoMedia++;
       this.emptyPumpStreak++;
@@ -931,20 +968,9 @@ export class YoutubeSabrSession {
         throw new SabrProtocolException(
           `SABR continuous no-progress exceeded ${MAX_CONTINUOUS_NO_PROGRESS_MS}ms`, 'network');
       }
-      // Post-ingest control for an empty response: try PoToken, else back off.
+      // Post-ingest control for an empty response: honor the cooldown. No token
+      // action — a refused token is terminal, not something the pump re-mints.
       for (const action of actions) {
-        if (action.type === 'apply_po_token') {
-          const applied = await this.applyPoTokenForProtectedResponse();
-          if (applied) {
-            this.consecutiveNoMedia = 0;
-            this.epoch.clearBackoff();
-            this.continuousBackoffMs = 0;
-            this.continuousNoProgressMs = 0;
-            logger.info('[SABR] empty response: PoToken applied, retrying without backoff');
-            break;
-          }
-          continue;
-        }
         if (action.type === 'sleep_backoff') {
           this.scheduleBackoff(action.ms);
           break;
@@ -1023,6 +1049,21 @@ export class YoutubeSabrSession {
         }
         if (this.activePumpSeekAbort && abortToken.aborted) {
           throw new SabrSeekAbortedError();
+        }
+        // PipePipe parity: a media URL rejected by googlevideo (403/410) is an
+        // expired/forbidden stream URL, not a transient network failure. Surface
+        // it as a typed error so mediaservice answers 403 and the player ladder
+        // refreshes the stream instead of blind-retrying the dead URL.
+        if (e instanceof HttpError) {
+          if (e.responseCode === 403 || e.responseCode === 410) {
+            logger.error(`[SABR] media URL rejected http=${e.responseCode} rn=${this.epoch.requestNumber}`);
+            throw new SabrProtocolException(
+              `SABR media URL rejected (HTTP ${e.responseCode})`, 'url_expired');
+          }
+          if (e.responseCode === 407) {
+            logger.error(`[SABR] proxy authentication required http=407 rn=${this.epoch.requestNumber}`);
+            throw new SabrProtocolException('SABR proxy authentication required (HTTP 407)', 'proxy_auth');
+          }
         }
         const hostUnreachable = e instanceof HttpError && e.isHostUnreachable;
         // 1) 传输层主机不可达（DNS/连接/无路由）：轮换之前先做几次快速重试 ——
@@ -1178,17 +1219,27 @@ export class YoutubeSabrSession {
   // Server backoff survives seeks and local stall resets (PipePipe demand backoff
   // semantics): a local reposition must never bypass the server's cooldown, or the
   // next POST just hits the protection boundary again and burns the mint budget.
-  prepareForRewind(targetMs: number): void {
+  prepareForRewind(
+    targetMs: number,
+    primaryFormat?: YoutubeSabrFormatMeta,
+    primarySequence?: number
+  ): void {
     this.seekEpoch++;
     this.consecutiveNoMedia = 0;
-    this.streamState.prepareForSeek(targetMs);
+    this.streamState.prepareForSeek(targetMs, primaryFormat, primarySequence);
     this.evictOutsideWindow(targetMs);
+    this.setPlayHeadMs(targetMs);
+    logger.info(`[SABR] prepare rewind targetMs=${Math.floor(targetMs)}`);
   }
 
-  prepareForForwardJump(targetMs: number): void {
+  prepareForForwardJump(
+    targetMs: number,
+    primaryFormat?: YoutubeSabrFormatMeta,
+    primarySequence?: number
+  ): void {
     this.seekEpoch++;
     this.consecutiveNoMedia = 0;
-    this.streamState.prepareForSeek(targetMs);
+    this.streamState.prepareForSeek(targetMs, primaryFormat, primarySequence);
     this.evictOutsideWindow(targetMs);
     this.setPlayHeadMs(targetMs);
     logger.info(`[SABR] prepare seek targetMs=${Math.floor(targetMs)}`);
@@ -1327,7 +1378,10 @@ export class YoutubeSabrSession {
     }
   }
 
-  private ingestAndCacheSegment(segment: SabrMediaSegment): void {
+  private ingestAndCacheSegment(
+    segment: SabrMediaSegment,
+    skipStreamProgress: boolean = false
+  ): void {
     let mediaSegment: SabrMediaSegment = segment;
     if (this.info.isPostLive && !segment.header.initSegment) {
       const split = splitSelfInitializingSegment(segment.data);
@@ -1359,7 +1413,9 @@ export class YoutubeSabrSession {
       return;
     }
     this.addCachedSegment(key, mediaSegment);
-    this.streamState.ingestSegment(mediaSegment);
+    if (!skipStreamProgress || mediaSegment.header.initSegment) {
+      this.streamState.ingestSegment(mediaSegment);
+    }
     if (mediaSegment.header.initSegment) {
       this.streamState.markInitReceived(mediaSegment.header.itag);
     }
@@ -1511,17 +1567,6 @@ export class YoutubeSabrSession {
     return found;
   }
 
-  private getMaxCachedSequence(itag: number): number {
-    let maxSequence = 0;
-    this.segmentCache.forEach((segment: SabrMediaSegment) => {
-      if (segment.header.itag === itag && !segment.header.initSegment
-        && segment.header.sequenceNumber > maxSequence) {
-        maxSequence = segment.header.sequenceNumber;
-      }
-    });
-    return maxSequence;
-  }
-
   private evictOutsideWindow(targetMs: number): void {
     const lo = Math.max(0, targetMs - SEEK_KEEP_WINDOW_MS);
     const hi = targetMs + SEEK_KEEP_WINDOW_MS;
@@ -1563,19 +1608,19 @@ export class YoutubeSabrSession {
     return headers;
   }
 
-  private async maybeApplyPoToken(forceRefresh: boolean): Promise<boolean> {
+  private async maybeApplyPoToken(): Promise<boolean> {
     if (!this.poTokenProvider) {
       return false;
     }
     const current = this.streamState.getRawPoToken();
-    if (current && current.length > 0 && !forceRefresh) {
+    if (current && current.length > 0) {
       return false;
     }
     try {
-      const token = await this.poTokenProvider.getPoToken(this.info, this.streamState, forceRefresh);
+      const token = await this.poTokenProvider.getPoToken(this.info, this.streamState);
       if (token && token.length > 0) {
         this.streamState.setPoToken(token);
-        logger.info(`[SABR] PO token applied bytes=${token.length} force=${forceRefresh}`);
+        logger.info(`[SABR] PO token applied bytes=${token.length}`);
         return true;
       }
     } catch (e) {
@@ -1586,33 +1631,21 @@ export class YoutubeSabrSession {
 
   /**
    * PipePipe SabrAttestationRetryHandler -> YoutubeSabrSession.resetProtocolState():
-   * drop cookie + sabrContexts while preserving streaming URL, rn and buffered media cache.
+   * drop cookie + sabrContexts, restore the current bootstrap's streaming URL,
+   * reset host candidates / redirect + integrity counters, and preserve rn and
+   * the buffered media cache. Called by the coordinator before it installs a
+   * freshly minted token — the old protocol state belongs to the refused epoch.
    */
   resetProtocolState(): void {
     this.epoch.resetServerState();
+    const baseUrl = this.info.serverAbrStreamingUrl;
+    if (baseUrl && baseUrl.length > 0) {
+      this.epoch.serverAbrStreamingUrl = baseUrl;
+      this.updateHostCandidates(baseUrl);
+    }
+    this.epoch.redirectCount = 0;
+    this.consecutiveIntegrityFailures = 0;
     this.consecutiveAttestationPending = 0;
-  }
-
-  private async applyPoTokenForProtectedResponse(): Promise<boolean> {
-    if (this.poTokenWarmup) {
-      const warmed = await this.poTokenWarmup;
-      if (warmed || !!this.streamState.getRawPoToken()) {
-        return true;
-      }
-    }
-    if (await this.maybeApplyPoToken(false)) {
-      return true;
-    }
-    if (this.epoch.poTokenRefreshes < SABR_MAX_PO_TOKEN_REFRESHES) {
-      this.epoch.poTokenRefreshes++;
-      const rejected = this.streamState.getRawPoToken();
-      if (rejected && rejected.length > 0 && this.poTokenProvider?.invalidateRejectedToken) {
-        this.poTokenProvider.invalidateRejectedToken(rejected, this.info.videoId);
-      }
-      this.resetProtocolState();
-      return await this.maybeApplyPoToken(true);
-    }
-    return false;
   }
 
   /**
@@ -1653,11 +1686,15 @@ export class YoutubeSabrSession {
     const visitorChanged = (newInfo.visitorData || '') !== previousVisitorData;
     this.info = newInfo;
     this.epoch.serverAbrStreamingUrl = newInfo.serverAbrStreamingUrl;
+    // PipePipe applyReload: a fresh bootstrap carries its own /player token —
+    // adopt it so the resumed session is attested against the new URL.
+    if (newInfo.poToken && newInfo.poToken.length > 0) {
+      this.streamState.setPoToken(newInfo.poToken);
+    }
     // The fresh URL's mn/mvi are the only valid host-rotation candidates and
     // the cursor must restart from the URL itself (PipePipe applyReload).
     this.updateHostCandidates(newInfo.serverAbrStreamingUrl);
     this.epoch.redirectCount = 0;
-    this.epoch.poTokenRefreshes = 0;
     // PipePipe applyReload: contexts and the integrity-failure streak belong to
     // the dead server session — clear them so the fresh session starts clean.
     this.epoch.sabrContexts.clear();
@@ -1666,98 +1703,16 @@ export class YoutubeSabrSession {
     this.consecutiveAttestationPending = 0;
     logger.info(`[SABR] reload player applied video=${videoId} visitorChanged=${visitorChanged} `
       + `rn=${this.epoch.requestNumber} urlLen=${newInfo.serverAbrStreamingUrl.length}`);
-    if (visitorChanged) {
-      // PoToken is bound to the visitor identity; the old token is invalid now
-      // (PipePipe 3d309951: fail when a needed re-mint comes back empty).
-      this.streamState.setPoToken(undefined);
-      if (hadPoToken && !(await this.maybeApplyPoToken(false))) {
+    if (visitorChanged && !this.streamState.getRawPoToken()) {
+      // PoToken is bound to the visitor identity; without a token on the fresh
+      // bootstrap the old one is invalid now (PipePipe 3d309951: fail when a
+      // needed re-mint comes back empty).
+      if (hadPoToken && !(await this.maybeApplyPoToken())) {
         throw new SabrProtocolException(
           'SABR reload changed visitor identity without a fresh PO token', 'protocol');
       }
     }
     return true;
-  }
-
-  /**
-   * ROTATE_IDENTITY: invalidate the pinned visitor identity, re-probe, and
-   * require the visitorData to actually change — then start a fresh epoch
-   * (rn=0, cookie/contexts/backoff/poToken cleared) while local progress and
-   * the segment cache survive. Returns false (chain falls through) when
-   * unavailable, the re-probe failed, or the identity did not change.
-   */
-  private async executeRotateIdentity(): Promise<boolean> {
-    const provider = this.poTokenProvider;
-    if (!this.infoReloader || !provider || !provider.invalidatePoTokenIdentity
-      || this.attestationRotations >= SABR_MAX_ATTESTATION_IDENTITY_ROTATIONS) {
-      return false;
-    }
-    this.attestationRotations++;
-    const videoId = this.info.videoId;
-    logger.info(`[SABR] rotate identity video=${videoId} `
-      + `attempt=${this.attestationRotations}/${SABR_MAX_ATTESTATION_IDENTITY_ROTATIONS}`);
-    const previousVisitorData = this.info.visitorData || '';
-    let invalidated = false;
-    try {
-      invalidated = await provider.invalidatePoTokenIdentity(this.info);
-    } catch (e) {
-      logger.warn(`[SABR] rotate identity invalidate threw video=${videoId}: ${String(e)}`);
-      return false;
-    }
-    if (!invalidated) {
-      logger.warn(`[SABR] rotate identity invalidate refused video=${videoId}`);
-      return false;
-    }
-    let newInfo: YoutubeSabrInfo | undefined = undefined;
-    try {
-      newInfo = await this.infoReloader.reloadSabrInfo(this.info, 'rotate_identity', '');
-    } catch (e) {
-      logger.warn(`[SABR] rotate identity reloader threw video=${videoId}: ${String(e)}`);
-      return false;
-    }
-    if (!newInfo || !newInfo.serverAbrStreamingUrl) {
-      logger.warn(`[SABR] rotate identity reprobe failed video=${videoId}`);
-      return false;
-    }
-    const visitorChanged = (newInfo.visitorData || '') !== previousVisitorData;
-    if (!visitorChanged) {
-      // Rotating onto the same identity proves rotation is impossible right
-      // now; count it as a failure so the chain degrades to PoToken/reload.
-      logger.warn(`[SABR] rotate identity visitorData unchanged video=${videoId}`);
-      return false;
-    }
-    this.info = newInfo;
-    this.epoch.resetServerState();
-    this.epoch.serverAbrStreamingUrl = newInfo.serverAbrStreamingUrl;
-    this.epoch.requestNumber = 0;
-    this.epoch.redirectCount = 0;
-    this.epoch.clearBackoff();
-    this.epoch.poTokenRefreshes = 0;
-    this.consecutiveAttestationPending = 0;
-    // A fresh server session starts clean — do not inherit the previous
-    // epoch's empty-response streak.
-    this.emptyPumpStreak = 0;
-    logger.info(`[SABR] rotate identity applied video=${videoId} visitorChanged=true `
-      + `urlLen=${newInfo.serverAbrStreamingUrl.length}`);
-    if (!(await this.maybeApplyPoToken(false))) {
-      throw new SabrProtocolException(
-        'SABR identity rotated without a fresh PO token', 'protocol');
-    }
-    return true;
-  }
-
-  private startPoTokenWarmup(): void {
-    if (this.poTokenWarmup || this.streamState.getRawPoToken() || !this.poTokenProvider) {
-      return;
-    }
-    logger.info('[SABR] PO token warmup started');
-    this.poTokenWarmup = this.maybeApplyPoToken(false).then((applied: boolean): boolean => {
-      this.poTokenWarmup = undefined;
-      return applied;
-    }).catch((e: Error): boolean => {
-      this.poTokenWarmup = undefined;
-      logger.warn('[SABR] PO token warmup failed:', e);
-      return false;
-    });
   }
 }
 

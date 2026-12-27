@@ -3,6 +3,7 @@ import { PreferencesStore } from './PreferencesStore';
 /** 评论/简介/字幕翻译可选的接口。 */
 export const TRANSLATION_ENGINES: string[] = [
   'gtx',
+  'edge',
   'google',
   'mymemory',
   'lingva',
@@ -15,6 +16,7 @@ export const TRANSLATION_ENGINES: string[] = [
 
 export function getTranslationEngineDisplay(engine: string): Resource {
   switch (engine) {
+    case 'edge': return $r('app.string.yt_translation_engine_edge');
     case 'google': return $r('app.string.yt_translation_engine_google');
     case 'mymemory': return $r('app.string.yt_translation_engine_mymemory');
     case 'lingva': return $r('app.string.yt_translation_engine_lingva');
@@ -90,6 +92,7 @@ export class LlmTranslateConfig {
   /** 各接口的默认地址；UI 占位与 TranslationService 共用。 */
   static defaultEndpoint(engine: string): string {
     switch (engine) {
+      case 'edge': return 'https://api-edge.cognitive.microsofttranslator.com';
       case 'google': return 'https://translation.googleapis.com/language/translate/v2';
       case 'mymemory': return 'https://api.mymemory.translated.net';
       case 'lingva': return 'https://lingva.ml';

@@ -10,6 +10,8 @@ import {
 } from '../common/YoutubeParsingHelper';
 import { YouTubeHttpClient } from '../network/YouTubeHttpClient';
 import { AuthSessionManager } from '../auth/AuthSessionManager';
+import { PlaybackAuthSnapshot, getPlaybackAuthSnapshot } from '../auth/PlaybackAuthSnapshot';
+import { AuthContextStaleError } from '../auth/AuthExpiredError';
 import { http } from '@kit.NetworkKit';
 
 import {
@@ -80,6 +82,7 @@ import {
   ContentNotSupportedException,
   NoPlayableStreamsException,
   StreamDeobfuscationException,
+  PoTokenUnavailableError,
   ExtractionException
 } from './YouTubeExceptions';
 
@@ -87,6 +90,7 @@ import { CommentResponse } from './CommentItem';
 import { CommentsExtractor, CommentsBackend } from './CommentsExtractor';
 import { LiveChatExtractor, LiveChatBackend, LiveChatPage } from './LiveChatExtractor';
 import { SessionIdentityManager } from './identity/SessionIdentityManager';
+import { captureCurrentPlaybackAuthSnapshot, currentSabrAuthContextKey } from './identity/SabrAuthContext';
 import { PlayabilityChecker } from './PlayabilityChecker';
 
 const logger = YTCoreLogger.getInstance('YouTubeExtractor');
@@ -109,6 +113,12 @@ export interface InnertubePlayerResult {
   player: PlayerResponse | undefined;
   cpn: string | undefined;
   sourceClient: string | undefined;
+  /** base64url PoToken attached to this /player request (SABR hands it to the UMP session). */
+  playerPoToken?: string;
+  /** visitorData actually written into that request (carried forward, never re-pinned). */
+  playerVisitorData?: string;
+  /** clientVersion actually written into that request. */
+  playerClientVersion?: string;
 }
 
 /** One failed InnerTube client fetch (for aggregated error reporting). */
@@ -682,6 +692,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   private configuredCpn: string | undefined;
   private configuredSourceClient: string | undefined;
   private cachedInnertubePlayers: InnertubePlayerResult | undefined;
+  /** Immutable credential/policy snapshot of the current extraction attempt. */
+  private activeAuthSnapshot?: PlaybackAuthSnapshot;
 
   // Aggregated errors across fetch stages (对齐 PipePipe YoutubeStreamExtractor.errors[]).
   // In allow surfacing root cause when all clients fail; otherwise final exception loses details.
@@ -764,7 +776,9 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       && !isLive
       && hasSabrUrl) {
       const sabrBuilt = await this.buildSabrStreams(
-        videoId, primaryPr, this.configuredCpn || '', selectedClient, isPostLive);
+        videoId, primaryPr, this.configuredCpn || '', selectedClient, isPostLive,
+        innertubePlayers.playerPoToken, innertubePlayers.playerVisitorData,
+        innertubePlayers.playerClientVersion);
       if (sabrBuilt) {
         return;
       }
@@ -861,12 +875,16 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   private async extractAndroidReelMuxedFormats(videoId: string): Promise<void> {
     try {
       logger.info(`[STREAM] visionos primary empty; trying android reel muxed fallback video=${videoId}`);
+      const snapshot = this.activeAuthSnapshot;
+      const ctxKey = snapshot?.contextKey;
       const ctx: ClientFetchContext = {
         videoId: videoId,
         hl: this.hl,
         gl: this.gl,
-        visitorData: YoutubeJavaScriptPlayerManager.getSessionVisitorData() || undefined,
-        signatureTimestamp: undefined
+        visitorData: YoutubeJavaScriptPlayerManager.getSessionVisitorData(undefined, ctxKey) || undefined,
+        signatureTimestamp: undefined,
+        authContextKey: ctxKey,
+        authSnapshot: snapshot
       };
       const fetched = await ConfiguredPlayerClient.fetchAndroidReelMuxedFormats(ctx, this.client);
       if (!fetched?.streamingData) {
@@ -938,9 +956,14 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     playerResponse: PlayerResponse | undefined,
     cpn: string,
     sourceClient: string,
-    isPostLive: boolean = false
+    isPostLive: boolean = false,
+    playerPoToken?: string,
+    playerVisitorData?: string,
+    playerClientVersion?: string
   ): Promise<boolean> {
-    const sabrInfo = await this.buildSabrInfo(videoId, playerResponse, cpn, sourceClient, isPostLive);
+    const sabrInfo = await this.buildSabrInfo(
+      videoId, playerResponse, cpn, sourceClient, isPostLive, playerPoToken, undefined,
+      playerVisitorData, playerClientVersion);
     if (!sabrInfo) {
       return false;
     }
@@ -1044,15 +1067,25 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
 
   /**
    * SABR bootstrap builder shared by buildSabrStreams and reprobeSabrInfo:
-   * n-deobfuscate the serverAbr URL, parse formats, pin the session
-   * visitorData, attach the ustreamer config. undefined = no usable bootstrap.
+   * n-deobfuscate the serverAbr URL, parse formats, attach the ustreamer
+   * config. undefined = no usable bootstrap.
+   *
+   * PipePipe `fix/sabr-status-recovery` ("align SABR attestation requests"):
+   * the identity and client version of the /player request are CARRIED FORWARD
+   * (`playerVisitorData` / `playerClientVersion`) instead of being re-resolved
+   * or re-pinned — the media token and the UMP session must stay in the same
+   * client context the request used.
    */
   private async buildSabrInfo(
     videoId: string,
     playerResponse: PlayerResponse | undefined,
     cpn: string,
     sourceClient: string,
-    isPostLive: boolean = false
+    isPostLive: boolean = false,
+    playerPoToken?: string,
+    ctxKey?: string,
+    playerVisitorData?: string,
+    playerClientVersion?: string
   ): Promise<YoutubeSabrInfo | undefined> {
     if (!playerResponse?.streamingData) {
       return undefined;
@@ -1080,19 +1113,36 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     }
 
     const profile = sourceClient === 'web_safari' ? 'web' : 'mweb';
-    const clientVersion = sourceClient === 'web_safari'
-      ? ClientsConstants.SAFARI_CLIENT_VERSION
-      : WebClientVersionResolver.getCachedOrHardcoded();
+    const clientVersion = playerClientVersion && playerClientVersion.length > 0
+      ? playerClientVersion
+      : (sourceClient === 'web_safari'
+        ? ClientsConstants.SAFARI_CLIENT_VERSION
+        : WebClientVersionResolver.getCachedOrHardcoded());
     const sabrInfo = new YoutubeSabrInfo(profile, videoId, cpn, clientVersion, formats);
     sabrInfo.isPostLive = isPostLive;
     sabrInfo.hl = this.hl;
     sabrInfo.gl = this.gl;
     sabrInfo.serverAbrStreamingUrl = serverAbr;
-    // Pin visitorData per app session (matches web behavior): the PoToken mint
-    // and the SABR X-Goog-Visitor-Id header stay on one value, so BotGuard
-    // initializes once instead of re-initializing (~2s) on every video.
-    sabrInfo.visitorData = YoutubeJavaScriptPlayerManager.getSessionVisitorData(
-      playerResponse.responseContext?.visitorData);
+    const resolvedCtxKey = ctxKey && ctxKey.length > 0
+      ? ctxKey : (this.activeAuthSnapshot?.contextKey || currentSabrAuthContextKey());
+    sabrInfo.authContextKey = resolvedCtxKey;
+    // Identity of the request that produced this bootstrap — never "whatever is
+    // pinned right now" (a later minter bootstrap may have re-pinned it).
+    sabrInfo.visitorData = playerVisitorData && playerVisitorData.length > 0
+      ? playerVisitorData
+      : YoutubeJavaScriptPlayerManager.getSessionVisitorData(
+        playerResponse.responseContext?.visitorData, resolvedCtxKey);
+    // PipePipe playerResponsePoToken parity: the UMP rail is attested from its
+    // first POST with the very token the /player request carried. A SABR
+    // bootstrap without a token is unplayable — fail here, before the player
+    // creates an unattested lease, so the orchestrator can fall back once.
+    if (playerPoToken && playerPoToken.length > 0) {
+      sabrInfo.poToken = decodeBase64ToBytes(playerPoToken);
+    } else {
+      logger.warn(`[SABR] bootstrap carries no player PoToken ctx=${resolvedCtxKey}`);
+      throw new PoTokenUnavailableError(
+        `SABR bootstrap carries no player PoToken video=${videoId}`, resolvedCtxKey);
+    }
     sabrInfo.videoPlaybackUstreamerConfig =
       playerResponse.playerConfig?.mediaCommonConfig
         ?.mediaUstreamerRequestConfig?.videoPlaybackUstreamerConfig;
@@ -1111,24 +1161,39 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
    * failure; the session falls through to the next policy action instead of
    * hard-failing here.
    */
-  async reprobeSabrInfo(videoId: string, reloadToken?: string): Promise<YoutubeSabrInfo | undefined> {
+  async reprobeSabrInfo(videoId: string, reloadToken?: string,
+    ctxKey?: string): Promise<YoutubeSabrInfo | undefined> {
     const startedAt = Date.now();
     logger.info(`[SABR] reprobe start video=${videoId} `
-      + `reloadToken=${reloadToken && reloadToken.length > 0 ? 'present' : 'absent'}`);
+      + `reloadToken=${reloadToken && reloadToken.length > 0 ? 'present' : 'absent'} ctx=${ctxKey || '(current)'}`);
     try {
+      // Reload/reprobe must stay on the session's own captured credential
+      // snapshot. After a credential change (logout/account switch) the old
+      // snapshot is retired and the reprobe fails instead of mixing new creds
+      // into the old session.
+      const snapshot = ctxKey && ctxKey.length > 0
+        ? getPlaybackAuthSnapshot(ctxKey)
+        : (this.activeAuthSnapshot || captureCurrentPlaybackAuthSnapshot());
+      if (!snapshot) {
+        logger.warn(`[SABR] reprobe rejected video=${videoId} reason=auth_context_retired ctx=${ctxKey || ''}`);
+        return undefined;
+      }
+      const effectiveCtxKey = snapshot.contextKey;
       const sts = await this.resolveSignatureTimestamp(videoId, undefined, `sabr-reprobe-${videoId}`);
       if (sts === undefined || sts <= 0) {
         logger.warn(`[SABR] reprobe failed video=${videoId} reason=sts_unavailable`);
         return undefined;
       }
-      const webCookieAuth = this.shouldAttachWebCookieAuth();
+      const webCookieAuth = snapshot.hasWebAuth;
       const players = await this.fetchSelectedStreamPlayer(
-        videoId, sts, 'mweb', webCookieAuth, false, reloadToken);
+        videoId, sts, 'mweb', webCookieAuth, false, reloadToken, effectiveCtxKey, snapshot);
       if (!players.player?.streamingData) {
         logger.warn(`[SABR] reprobe failed video=${videoId} reason=no_streaming_data`);
         return undefined;
       }
-      const info = await this.buildSabrInfo(videoId, players.player, players.cpn || '', 'mweb');
+      const info = await this.buildSabrInfo(
+        videoId, players.player, players.cpn || '', 'mweb', false, players.playerPoToken, effectiveCtxKey,
+        players.playerVisitorData, players.playerClientVersion);
       logger.info(`[SABR] reprobe done video=${videoId} ok=${!!info} `
         + `elapsed=${Date.now() - startedAt}ms`);
       return info;
@@ -1272,16 +1337,18 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     this.errors = [];
     this.mwebHlsManifestUrl = '';
 
-    // PipePipe reconcileYoutubePlayerClient: signed-in (Cookie or OAuth-only)
-    // → the configured auth client (default mweb SABR), guest → the configured
-    // guest client (default visionos direct URLs). Cookie+SAPISIDHASH
-    // attaches to whichever client is selected (PipePipe addLoggedInHeaders).
-    const webCookieAuth = this.shouldAttachWebCookieAuth();
-    const hasOauth = this.isOauthOnlyPlaybackAuth();
-    YoutubePlayerClientConfig.applyAuthDefault(webCookieAuth || hasOauth, hasOauth);
+    // Capture ONE immutable auth/credential snapshot for this extraction
+    // (also applies the per-state default client). Everything below — /player
+    // headers, visitorData, PoToken and SABR bootstrap — stays on this snapshot
+    // even if the user toggles auth/endpoint while the request is in flight.
+    const authSnapshot = captureCurrentPlaybackAuthSnapshot();
+    this.activeAuthSnapshot = authSnapshot;
+    const authContextKey = authSnapshot.contextKey;
+    const webCookieAuth = authSnapshot.hasWebAuth;
+    const hasOauth = authSnapshot.hasTvAuth && !authSnapshot.hasWebAuth;
     const selectedClient = YoutubePlayerClientConfig.getYoutubePlayerClient();
     logger.info(`[STREAM] selectedClient=${selectedClient} webCookieAuth=${webCookieAuth} `
-      + `oauthOnly=${hasOauth}`);
+      + `oauthOnly=${hasOauth} ctx=${authContextKey}`);
 
     // Stream process cache disabled: always re-hit stream /player (align with fresh extract).
     this.cachedAudioStreams = [];
@@ -1301,8 +1368,10 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     // with the stream request using another watch HTML fetch when that cache is usable.
     const prewarmedMetadata = PipePipeApiDecoder.peekCachedMetadata();
     const hasCachedSts = !forceFreshPlayerMetadata && (
-      !!(YouTubeExtractor.cachedSignatureTimestamp
-        && YouTubeExtractor.cachedSignatureTimestamp > 0) || !!prewarmedMetadata);
+      this.isUsableStsForCurrentCipher(
+        YouTubeExtractor.cachedSignatureTimestamp, YouTubeExtractor.cachedPlayerId)
+      || this.isUsableStsForCurrentCipher(
+        prewarmedMetadata?.signatureTimestamp, prewarmedMetadata?.playerId));
     const watchPagePromise: Promise<string> | undefined = hasCachedSts
       ? undefined : this.fetchWatchPage(videoId);
     const localCipherPromise: Promise<boolean> = watchPagePromise
@@ -1329,7 +1398,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     const enrichmentStartedAt = Date.now();
     const webMetaPromise = versionPromise.then(() => {
       const startedAt = Date.now();
-      return this.fetchWebMetadataPlayerResponse(videoId).then((value: PlayerResponse | undefined) => {
+      return this.fetchWebMetadataPlayerResponse(videoId, authSnapshot).then((value: PlayerResponse | undefined) => {
         logger.info(`[TIMING] video=${videoId} stage=metadata elapsed=${Date.now() - startedAt}ms`);
         return value;
       });
@@ -1352,10 +1421,11 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       nextPromise: nextPromise,
       startedAt: enrichmentStartedAt
     };
-    this.playbackEnrichmentTasks.set(videoId, enrichmentTask);
+    const enrichmentKey = `${authContextKey}|${videoId}`;
+    this.playbackEnrichmentTasks.set(enrichmentKey, enrichmentTask);
     setTimeout(() => {
-      if (this.playbackEnrichmentTasks.get(videoId) === enrichmentTask) {
-        this.playbackEnrichmentTasks.delete(videoId);
+      if (this.playbackEnrichmentTasks.get(enrichmentKey) === enrichmentTask) {
+        this.playbackEnrichmentTasks.delete(enrichmentKey);
       }
     }, 120000);
 
@@ -1375,16 +1445,16 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     // wasn't used on the primary request (e.g. dual-rail Web cookies failed or
     // a non-TV client hit an auth/age gate), retry tv_downgraded with Bearer.
     // webCookieAuth/hasOauth/hasTvPlaybackAuth honor useAuthForPlayback.
-    const hasTvPlaybackAuth = AuthSessionManager.getInstance()?.hasTvAuthForPlayback() === true;
+    const hasTvPlaybackAuth = authSnapshot.hasTvAuth;
     const tvBearerAuth = selectedClient === 'tv_downgraded' && (hasOauth || (hasTvPlaybackAuth && !webCookieAuth));
     let innertubePlayers = await this.fetchSelectedStreamPlayer(
-      videoId, sts, selectedClient, webCookieAuth, tvBearerAuth);
+      videoId, sts, selectedClient, webCookieAuth, tvBearerAuth, undefined, authContextKey, authSnapshot);
     if (selectedClient === 'mweb' && !innertubePlayers.player?.streamingData) {
       const resolvedVersion = await versionPromise;
       if (resolvedVersion !== initialMwebVersion) {
         logger.warn(`[STREAM] retry mweb with resolved clientVersion=${resolvedVersion}`);
         innertubePlayers = await this.fetchSelectedStreamPlayer(
-          videoId, sts, selectedClient, webCookieAuth, tvBearerAuth);
+          videoId, sts, selectedClient, webCookieAuth, tvBearerAuth, undefined, authContextKey, authSnapshot);
       }
     }
     // Restricted / LOGIN_REQUIRED / AGE_VERIFICATION_REQUIRED: retry TVHTML5 + Bearer
@@ -1395,7 +1465,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       || !innertubePlayers.player?.streamingData)) {
       logger.warn(`[STREAM] tv oauth fallback status=${playStatus || 'empty'} (client=${selectedClient}) → tv_downgraded+Bearer`);
       const tvPlayers = await this.fetchSelectedStreamPlayer(
-        videoId, sts, 'tv_downgraded', false, true);
+        videoId, sts, 'tv_downgraded', false, true, undefined, authContextKey, authSnapshot);
       if (tvPlayers.player?.streamingData) {
         innertubePlayers = tvPlayers;
       }
@@ -1403,7 +1473,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     if (!innertubePlayers.player) {
       if (!forceFreshPlayerMetadata) {
         logger.warn(`[STARTUP] attempt=${attemptId} stage=stream_player_retry reason=empty_response`);
-        this.playbackEnrichmentTasks.delete(videoId);
+        this.playbackEnrichmentTasks.delete(enrichmentKey);
         return this.extractVideoStreamsAttempt(videoId, hooks, true);
       }
       throw new ExtractionException('stream player returned no playerResponse after metadata refresh');
@@ -1434,8 +1504,11 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
         videoId: videoId,
         hl: this.hl,
         gl: this.gl,
-        visitorData: YoutubeJavaScriptPlayerManager.getSessionVisitorData() || undefined,
-        signatureTimestamp: sts
+        visitorData: YoutubeJavaScriptPlayerManager.getSessionVisitorData(
+          undefined, authContextKey) || undefined,
+        signatureTimestamp: sts,
+        authContextKey: authContextKey,
+        authSnapshot: authSnapshot
       }, this.client, false).catch((e: Error) => {
         logger.warn(`[STREAM] MWEB HLS helper failed: ${e.message || e}`);
         return undefined;
@@ -1462,7 +1535,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       hooks.onStreamingContext({
         videoId: videoId,
         visitorData: YoutubeJavaScriptPlayerManager.getSessionVisitorData(
-          streamPr?.responseContext?.visitorData) || '',
+          streamPr?.responseContext?.visitorData, authContextKey) || '',
         hasDirectDash: hasDirectDash,
         deliveryMethod: willUseSabr ? 'SABR' : (isLive ? 'HLS' : 'DASH'),
         attemptId: hooks.attemptId || ''
@@ -1472,6 +1545,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     const videoInfo = this.extractMetadata(videoId, metaBase);
     this.fillMissingIdentityFromPlayer(videoInfo, innertubePlayers.player);
     videoInfo.playerResponse = metaBase;
+    videoInfo.authContextKey = authContextKey;
 
     const hasConfiguredHls = !!(streamPr?.streamingData?.hlsManifestUrl);
     if ((isLive && (usedClient === 'tv_downgraded' || usedClient === 'tv_samsung'
@@ -1495,7 +1569,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     } catch (e) {
       if (!forceFreshPlayerMetadata && this.shouldRetryWithFreshPlayerMetadata(e as Error)) {
         logger.warn(`[STARTUP] attempt=${attemptId} stage=url_decode_retry reason=stale_player_metadata`);
-        this.playbackEnrichmentTasks.delete(videoId);
+        this.playbackEnrichmentTasks.delete(enrichmentKey);
         return this.extractVideoStreamsAttempt(videoId, hooks, true);
       }
       throw e as Error;
@@ -1550,6 +1624,22 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   }
 
   /**
+   * Standard 5-digit STS works with both local JSVM and the remote PipePipe API.
+   * An 8-digit `tcl` STS ONLY matches the local `_tcl.vflset` JSVM — pairing it
+   * with the remote 5-digit PipePipe decoder produces a syntactically valid but
+   * wrong `n` that googlevideo rejects with HTTP 403.
+   */
+  private isUsableStsForCurrentCipher(sts?: number, playerId?: string): boolean {
+    if (!sts || sts <= 0) {
+      return false;
+    }
+    if (!YoutubeJavaScriptPlayerManager.isExtendedStsFamily(sts)) {
+      return true;
+    }
+    return !!playerId && YoutubeJavaScriptPlayerManager.isLocalReady(playerId);
+  }
+
+  /**
    * STS: process cache → watch HTML (fast, ~700ms) → remote latest-player (15s timeout fallback).
    */
   private async resolveSignatureTimestamp(
@@ -1559,30 +1649,70 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   ): Promise<number | undefined> {
     if (YouTubeExtractor.cachedSignatureTimestamp
       && YouTubeExtractor.cachedSignatureTimestamp > 0) {
-      if (YouTubeExtractor.cachedPlayerId) {
-        this.decoderPlayerId = YouTubeExtractor.cachedPlayerId;
+      if (this.isUsableStsForCurrentCipher(
+        YouTubeExtractor.cachedSignatureTimestamp, YouTubeExtractor.cachedPlayerId)) {
+        if (YouTubeExtractor.cachedPlayerId) {
+          this.decoderPlayerId = YouTubeExtractor.cachedPlayerId;
+        }
+        logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=extractor_cache`);
+        return YouTubeExtractor.cachedSignatureTimestamp;
       }
-      logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=extractor_cache`);
-      return YouTubeExtractor.cachedSignatureTimestamp;
+      logger.warn(`[STREAM] dropping 8-digit tcl STS=${YouTubeExtractor.cachedSignatureTimestamp} `
+        + `player=${YouTubeExtractor.cachedPlayerId || '(none)'} `
+        + `localState=${YouTubeExtractor.cachedPlayerId
+          ? YoutubeJavaScriptPlayerManager.getLocalState(YouTubeExtractor.cachedPlayerId) : 'NONE'} `
+        + '— incompatible with 5-digit remote decoder');
+      if (PipePipeApiDecoder.peekCachedMetadata()?.signatureTimestamp === YouTubeExtractor.cachedSignatureTimestamp) {
+        PipePipeApiDecoder.invalidatePlayerMetadata();
+      }
+      YouTubeExtractor.cachedSignatureTimestamp = undefined;
+      YouTubeExtractor.cachedPlayerId = undefined;
+      this.decoderPlayerId = null;
     }
     const prewarmed = PipePipeApiDecoder.peekCachedMetadata();
     if (prewarmed && prewarmed.signatureTimestamp > 0) {
-      YouTubeExtractor.cachedSignatureTimestamp = prewarmed.signatureTimestamp;
-      YouTubeExtractor.cachedPlayerId = prewarmed.playerId;
-      this.decoderPlayerId = prewarmed.playerId;
-      logger.info(`[STREAM] STS from prewarm cache: ${prewarmed.signatureTimestamp}`);
-      logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=decoder_cache`);
-      return prewarmed.signatureTimestamp;
+      if (this.isUsableStsForCurrentCipher(prewarmed.signatureTimestamp, prewarmed.playerId)) {
+        YouTubeExtractor.cachedSignatureTimestamp = prewarmed.signatureTimestamp;
+        YouTubeExtractor.cachedPlayerId = prewarmed.playerId;
+        this.decoderPlayerId = prewarmed.playerId;
+        logger.info(`[STREAM] STS from prewarm cache: ${prewarmed.signatureTimestamp}`);
+        logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=decoder_cache`);
+        return prewarmed.signatureTimestamp;
+      }
+      logger.warn(`[STREAM] dropping prewarm 8-digit tcl STS=${prewarmed.signatureTimestamp} `
+        + `player=${prewarmed.playerId || '(none)'} `
+        + `localState=${prewarmed.playerId
+          ? YoutubeJavaScriptPlayerManager.getLocalState(prewarmed.playerId) : 'NONE'}`);
+      PipePipeApiDecoder.invalidatePlayerMetadata();
     }
     // 1. Local watch HTML is the fast happy-path (already fetched in parallel).
     try {
       const html = await (watchPagePromise ?? this.fetchWatchPage(videoId));
       const localMeta = this.extractPlayerMetadata(html);
       if (localMeta !== undefined && localMeta > 0) {
-        YouTubeExtractor.cachedSignatureTimestamp = localMeta;
-        logger.info(`[STREAM] STS from watch HTML: ${localMeta}`);
-        logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=watch_html`);
-        return localMeta;
+        if (!YoutubeJavaScriptPlayerManager.isExtendedStsFamily(localMeta)) {
+          YouTubeExtractor.cachedSignatureTimestamp = localMeta;
+          logger.info(`[STREAM] STS from watch HTML: ${localMeta}`);
+          logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=watch_html`);
+          return localMeta;
+        }
+        // 8-digit `tcl` STS: confirm local JSVM actually prepared before sending
+        // it on /player; otherwise fall through to remote 5-digit latest-player.
+        const pid = this.decoderPlayerId || '';
+        const localOk = YoutubeJavaScriptPlayerManager.isLocalReady(pid)
+          || (this.localCipherPreparePromise ? await this.localCipherPreparePromise : false);
+        if (localOk && YoutubeJavaScriptPlayerManager.isLocalReady(pid)) {
+          YouTubeExtractor.cachedSignatureTimestamp = localMeta;
+          YouTubeExtractor.cachedPlayerId = pid;
+          PipePipeApiDecoder.setLocalMetadata({ playerId: pid, signatureTimestamp: localMeta });
+          logger.info(`[STREAM] STS from watch HTML (tcl local ready): ${localMeta} player=${pid}`);
+          logger.info(`[STARTUP] attempt=${attemptId} stage=sts source=watch_html_tcl`);
+          return localMeta;
+        }
+        logger.warn(`[STREAM] watch HTML returned 8-digit tcl STS=${localMeta} player=${pid || '(none)'} `
+          + `but local JSVM is ${pid ? YoutubeJavaScriptPlayerManager.getLocalState(pid) : 'NONE'} `
+          + '— falling back to remote 5-digit latest-player');
+        this.decoderPlayerId = null;
       }
     } catch (e) {
       logger.warn('[STREAM] watch HTML STS failed:', e);
@@ -1609,12 +1739,15 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       || error instanceof NoPlayableStreamsException;
   }
 
-  async fetchPlaybackExtras(videoId: string, playerResponse?: PlayerResponse): Promise<VideoInfo> {
+  async fetchPlaybackExtras(videoId: string, playerResponse?: PlayerResponse,
+    authSnapshot?: PlaybackAuthSnapshot): Promise<VideoInfo> {
     logger.info(`Fetching playback extras for: ${videoId}`);
     const startedAt = Date.now();
-    const task = this.playbackEnrichmentTasks.get(videoId);
+    const snapshot = authSnapshot || this.activeAuthSnapshot;
+    const taskKey = `${snapshot?.contextKey || ''}|${videoId}`;
+    const task = this.playbackEnrichmentTasks.get(taskKey);
     const webMetaPromise = task?.webMetaPromise
-      ?? this.fetchWebMetadataPlayerResponse(videoId).catch(() => undefined);
+      ?? this.fetchWebMetadataPlayerResponse(videoId, snapshot).catch(() => undefined);
     const nextPromise = task?.nextPromise
       ?? this.fetchNextResponse(videoId).catch(() => null);
     const settled = await Promise.allSettled([
@@ -1622,7 +1755,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       nextPromise,
       this.fetchDislikeCount(videoId)
     ]);
-    this.playbackEnrichmentTasks.delete(videoId);
+    this.playbackEnrichmentTasks.delete(taskKey);
 
     const webMeta = settled[0].status === 'fulfilled'
       ? settled[0].value as PlayerResponse | undefined : undefined;
@@ -1999,8 +2132,13 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       }
     }
 
-    // Update process-level cache so subsequent extractions can fire /player early
-    if (localSts !== undefined) {
+    const isExtendedSts = localSts !== undefined
+      && YoutubeJavaScriptPlayerManager.isExtendedStsFamily(localSts);
+
+    // 5-digit STS is safe for both local JSVM and remote PipePipe API, so publish
+    // immediately for parallel /player calls. 8-digit `tcl` STS must ONLY be cached
+    // after local JSVM is confirmed READY (checked by resolveSignatureTimestamp).
+    if (localSts !== undefined && !isExtendedSts) {
       YouTubeExtractor.cachedSignatureTimestamp = localSts;
     }
 
@@ -2009,16 +2147,21 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
         playerId: playerId ?? '',
         signatureTimestamp: localSts ?? 0,
       };
-      PipePipeApiDecoder.setLocalMetadata(meta);
-      if (meta.playerId && meta.signatureTimestamp > 0) {
+      if (!isExtendedSts) {
+        PipePipeApiDecoder.setLocalMetadata(meta);
+        if (meta.playerId && meta.signatureTimestamp > 0) {
+          this.decoderPlayerId = meta.playerId;
+          YouTubeExtractor.cachedPlayerId = meta.playerId;
+        }
+      } else if (meta.playerId) {
         this.decoderPlayerId = meta.playerId;
-        YouTubeExtractor.cachedPlayerId = meta.playerId;
       }
       if (meta.playerId && this.decoderPlayerJsUrl) {
         this.localCipherPreparePromise = YoutubeJavaScriptPlayerManager.prepareLocalPlayer(
-          meta.playerId, this.decoderPlayerJsUrl, this.client);
+          meta.playerId, this.decoderPlayerJsUrl, this.client, meta.signatureTimestamp);
       }
-      logger.info(`[METADATA] local extraction OK: playerId=${meta.playerId || '(missing)'} sts=${meta.signatureTimestamp || '(missing)'}`);
+      logger.info(`[METADATA] local extraction OK: playerId=${meta.playerId || '(missing)'} `
+        + `sts=${meta.signatureTimestamp || '(missing)'} extended=${isExtendedSts}`);
     } else {
       logger.warn('[METADATA] ytcfg did not contain STS or PLAYER_JS_URL — decode will use API fallback');
     }
@@ -2041,15 +2184,20 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     selectedClient: YoutubePlayerClientKey,
     useWebAuth: boolean = false,
     useTvAuth: boolean = false,
-    reloadPlaybackToken?: string
+    reloadPlaybackToken?: string,
+    ctxKey?: string,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<InnertubePlayerResult> {
     const empty: InnertubePlayerResult = {
       player: undefined,
       cpn: undefined,
       sourceClient: selectedClient
     };
+    const resolvedCtxKey = ctxKey && ctxKey.length > 0
+      ? ctxKey : (authSnapshot?.contextKey || currentSabrAuthContextKey());
     logger.info(`[STREAM] fetchSelectedStreamPlayer client=${selectedClient} sts=${sts ?? '(none)'} `
-      + `webAuth=${useWebAuth} tvAuth=${useTvAuth} reloadToken=${reloadPlaybackToken ? 'present' : 'absent'}`);
+      + `webAuth=${useWebAuth} tvAuth=${useTvAuth} reloadToken=${reloadPlaybackToken ? 'present' : 'absent'} `
+      + `ctx=${resolvedCtxKey}`);
     const ctx: ClientFetchContext = {
       videoId: videoId,
       hl: this.hl,
@@ -2057,10 +2205,14 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       // Stage 2: web-like clients carry the pinned session identity; TV stays
       // token-free unless using TV OAuth Bearer (SmartTube carries TV visitorData).
       visitorData: (selectedClient === 'tv_downgraded' || selectedClient === 'tv_samsung')
-        ? (useTvAuth ? (AuthSessionManager.getInstance()?.getTvVisitorData() || undefined) : undefined)
-        : YoutubeJavaScriptPlayerManager.getSessionVisitorData() || undefined,
+        ? (useTvAuth
+          ? ((authSnapshot?.tvVisitorData || AuthSessionManager.getInstance()?.getTvVisitorData()) || undefined)
+          : undefined)
+        : YoutubeJavaScriptPlayerManager.getSessionVisitorData(undefined, resolvedCtxKey) || undefined,
       signatureTimestamp: sts,
-      reloadPlaybackToken: reloadPlaybackToken
+      reloadPlaybackToken: reloadPlaybackToken,
+      authContextKey: resolvedCtxKey,
+      authSnapshot: authSnapshot
     };
     try {
       const fetched = await ConfiguredPlayerClient.fetch(
@@ -2073,9 +2225,21 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       return {
         player: fetched.playerResponse,
         cpn: fetched.cpn,
-        sourceClient: selectedClient
+        sourceClient: selectedClient,
+        playerPoToken: fetched.playerPoToken,
+        playerVisitorData: fetched.playerVisitorData,
+        playerClientVersion: fetched.playerClientVersion
       };
     } catch (e) {
+      // Typed auth-preparation failures must reach the play orchestrator so it
+      // can fall back once to a token-free endpoint instead of being flattened
+      // into "no streams".
+      if (e instanceof PoTokenUnavailableError) {
+        throw new PoTokenUnavailableError(e.message, e.contextKey);
+      }
+      if (e instanceof AuthContextStaleError) {
+        throw new AuthContextStaleError(e.message, e.contextKey);
+      }
       this.errors.push(new ExtractorStageError(selectedClient, e as Error));
       logger.warn(`[STREAM] ${selectedClient} fetch error:`, e);
       return empty;
@@ -2177,19 +2341,22 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
    * Desktop WEB body; Cookie/SAPISID when logged in.
    * Does NOT return streamingData (fields projection).
    */
-  private async fetchWebMetadataPlayerResponse(videoId: string): Promise<PlayerResponse | undefined> {
+  private async fetchWebMetadataPlayerResponse(videoId: string,
+    authSnapshot?: PlaybackAuthSnapshot): Promise<PlayerResponse | undefined> {
     const url = `${ClientsConstants.YOUTUBEI_V1_URL}player`
       + `?prettyPrint=false`
       + `&$fields=microformat,playabilityStatus,storyboards,videoDetails`;
     const payload = this.buildDesktopWebPayload(videoId);
     // Never send OAuth Bearer to WEB metadata player (breaks OAuth-only sessions).
-    const withAuth = this.shouldAttachWebCookieAuth();
+    const withAuth = authSnapshot ? authSnapshot.hasWebAuth : this.shouldAttachWebCookieAuth();
     try {
       const resp = await this.client.postJson(
         url,
         payload,
         this.webDesktopApiHeaders(),
-        withAuth
+        withAuth,
+        false,
+        authSnapshot
       );
       if (resp.responseCode !== 200 || !resp.result) {
         logger.warn(`[META] WEB metadata player HTTP ${resp.responseCode} webAuth=${withAuth}`);

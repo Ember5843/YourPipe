@@ -65,7 +65,12 @@ export class YoutubeSabrRequestBuilder {
     if (!ustreamerConfig) {
       throw new SabrProtocolException('Missing video playback ustreamer config');
     }
-    const playerTimeMs = streamState.getRequestPlayerTimeMs();
+    const rawPlayerTimeMs = streamState.getRequestPlayerTimeMs();
+    // PipePipe YoutubeSabrRequestHelper parity: a zero player time makes a live/DVR
+    // playback request look like an initial preparation request without selected tracks.
+    const playerTimeMs = streamState.isPostLiveStream()
+      ? Math.max(1, rawPlayerTimeMs)
+      : rawPlayerTimeMs;
     const request = new SabrProtoWriter();
     request.writeMessage(1, YoutubeSabrRequestBuilder.buildClientAbrState(
       audioFormat, videoFormat, playerTimeMs, true,
@@ -133,6 +138,18 @@ export class YoutubeSabrRequestBuilder {
     state.writeUInt64(28, playerTimeMs);
     if (audioFormat.audioTrackId) {
       state.writeStringIfNotEmpty(69, audioFormat.audioTrackId);
+    }
+    const bufferByteBudget = streamState ? streamState.getBufferByteBudget() : 0;
+    if (bufferByteBudget > 0) {
+      // PipePipe buildClientAbrState (PR #132 / #137): per-track server read-ahead
+      // byte budget hints (not hard limits). Keeps playback batches small and avoids
+      // oversized bursts that provoke NEXT_REQUEST_POLICY pacing backoffs.
+      if (!streamState || streamState.shouldSelectAudioFormat()) {
+        state.writeUInt64(74, bufferByteBudget);
+      }
+      if (!streamState || streamState.shouldSelectVideoFormat()) {
+        state.writeUInt64(75, bufferByteBudget);
+      }
     }
     return state.toUint8Array();
   }

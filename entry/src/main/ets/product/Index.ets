@@ -24,7 +24,7 @@ import { DownloadManager, DownloadTask } from '../common/DownloadManager';
 import { LocalMediaStore } from '../common/LocalMediaStore';
 import { SearchHistoryStore } from '../common/SearchHistoryStore';
 import { AppLogStore } from '../common/AppLogStore';
-import { LocalMediaProxy, PlayerState, PlayerModel } from 'mediaservice';
+import { LocalMediaProxy, PlaybackState, PlayerState, PlayerModel } from 'mediaservice';
 import { DownloadDialog, DownloadSelection, buildDownloadTaskFromSelection } from '../features/player/components/DownloadDialog';
 import { DownloadPrepareDialog } from '../common/components/DownloadPrepareDialog';
 import { SearchPage, SearchPageLaunchParams } from '../features/search/SearchPage';
@@ -57,6 +57,7 @@ import { NetworkProxyConfig } from '../common/NetworkProxyConfig';
 import { LanguagePickerItem } from '../common/components/LanguagePickerDialog';
 import {
   BlurStrategy,
+  HdsBarStyle,
   HdsNavigation,
   HdsNavDestination,
   HdsTabs,
@@ -66,6 +67,7 @@ import {
   HdsNavigationTitleMode,
   SystemMaterialParams
 } from '@kit.UIDesignKit';
+import { MediaThumb } from '../common/components/MediaThumb';
 import { TipsDialog, curves, SymbolGlyphModifier } from '@kit.ArkUI';
 import { UIConfig, YourtubeDarkMode } from '../common/AppState';
 import { ColorModeManager } from '../common/ColorModeManager';
@@ -119,7 +121,6 @@ struct Index {
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @StorageProp('startupUpdatePromptAt') @Watch('onStartupUpdatePrompt') startupUpdatePromptAt: number = 0;
   @StorageLink('playbackConfig') playbackConfig: PlaybackConfig = new PlaybackConfig();
-  @StorageLink('deviceWidth') deviceWidth: number = 0;
   @StorageLink('pendingPlaybackContinuation') @Watch('onPendingContinuationChanged') pendingPlaybackContinuation: string = '';
   @Provide('actionHub') actionHub: ActionHub = new ActionHub();
   @State showOptions: boolean = false;
@@ -136,13 +137,185 @@ struct Index {
   private optionsSheetActions: OptionsSheetActions = new OptionsSheetActions();
 
   @StorageProp('themePrimaryColor') themePrimary: string = COLOR_PRESETS[0].primary;
+  @StorageProp('immersiveMaterialLevel') @Watch('onImmersiveMaterialLevelChanged') immersiveMaterialLevel: string = 'adaptive';
   // 沉浸光感材质效果（首页标题栏 + HdsTabs 底栏共用）。
   // 在 aboutToAppear 里通过 MaterialUtil 检测设备能力后注入；
   // 不支持的设备为 undefined，调用方走降级路径。
   @State immersiveMaterialEffect: SystemMaterialParams | undefined = undefined;
+
+  private onImmersiveMaterialLevelChanged(): void {
+    this.immersiveMaterialEffect = MaterialUtil.getSystemMaterialEffect(this.immersiveMaterialLevel);
+  }
   // 视频播放器状态
   @State isPlayerFullLandscapeScreen: boolean = false;
   @State isRepliesOpen: boolean = false;
+  /** 仅音频后台迷你栏状态（严格与 PiP 互斥，仅 phone/tablet/2in1 生效） */
+  @StorageProp('isMiniBarActive') @Watch('onMiniBarActiveChanged') isMiniBarActive: boolean = false;
+  @StorageProp('isPiPActive') isPiPActive: boolean = false;
+  @StorageProp('isPipHandoffPending') isPipHandoffPending: boolean = false;
+  @StorageProp('isPipRestoring') isPipRestoring: boolean = false;
+  @StorageProp('playerPageVisible') isPlayerPageVisible: boolean = false;
+  @StorageProp('selectedVideo') activeSessionVideo: VideoItem | null = null;
+  @State private miniBarIsPlaying: boolean = false;
+  @State private miniBarExpanded: boolean = false;
+  @State private miniBarPlayTrigger: number = -1;
+  private readonly miniBarPlaySymbolEffect: ReplaceSymbolEffect =
+    new ReplaceSymbolEffect(EffectScope.WHOLE, ReplaceEffectType.CROSS_FADE);
+  private miniBarPlaybackListener = (state: PlaybackState): void => {
+    this.miniBarIsPlaying = state.isPlaying;
+  };
+  private miniBarSubscribedController: object | null = null;
+
+  private syncMiniBarPlaybackSubscription(): void {
+    const ctrl = PlayerSession.getInstance().controller;
+    if (this.miniBarSubscribedController !== ctrl) {
+      this.miniBarSubscribedController = ctrl;
+      ctrl.subscribePlaybackState(this.miniBarPlaybackListener);
+    }
+    this.miniBarIsPlaying = ctrl.getPlaybackState().isPlaying;
+  }
+
+  private onMiniBarActiveChanged(): void {
+    if (this.isMiniBarActive) {
+      this.syncMiniBarPlaybackSubscription();
+    } else {
+      this.miniBarExpanded = false;
+    }
+  }
+
+  private shouldShowMiniBar(): boolean {
+    if (!MaterialUtil.isHandednessAdaptiveDevice()) {
+      return false;
+    }
+    if (!this.isMiniBarActive || this.isPiPActive || this.isPipHandoffPending
+      || this.isPipRestoring || this.isPlayerPageVisible) {
+      return false;
+    }
+    return this.activeSessionVideo !== null || PlayerSession.getInstance().currentVideo !== null;
+  }
+
+  private getMiniBarVideo(): VideoItem | null {
+    return this.activeSessionVideo ?? PlayerSession.getInstance().currentVideo;
+  }
+
+  private resumeFromMiniBar(): void {
+    const session = PlayerSession.getInstance();
+    const targetVideo = this.getMiniBarVideo();
+    if (!session.isMiniBarActive || !targetVideo) {
+      session.exitMiniBarMode();
+      return;
+    }
+    AppStorage.setOrCreate('selectedVideo', targetVideo);
+    const names = this.navPathStack.getAllPathName();
+    if (names.indexOf('PlayerPage') >= 0) {
+      this.navPathStack.moveToTop('PlayerPage');
+    } else {
+      this.navPathStack.pushPath({ name: 'PlayerPage' });
+    }
+  }
+
+  private onMiniBarCoverTap(): void {
+    if (!this.miniBarExpanded) {
+      this.tabsController.applyMiniBarStyle(HdsBarStyle.EXPAND);
+      return;
+    }
+    this.resumeFromMiniBar();
+  }
+
+  @Builder
+  AudioMiniBarBuilder() {
+    Row({ space: 8 }) {
+      Stack({ alignContent: Alignment.Center }) {
+        MediaThumb({
+          imageUrl: this.getMiniBarVideo()?.thumbnailUrl ?? '',
+          placeholderColor: this.getMiniBarVideo()?.thumbnailColor ?? '',
+          widthVp: 40,
+          heightVp: 40,
+          borderRadiusVp: 20,
+          useCoverBackdrop: true
+        })
+      }
+      .width(44)
+      .height(44)
+      .margin({ left: 4 })
+      .flexShrink(0)
+      .onClick(() => {
+        this.onMiniBarCoverTap();
+      })
+
+      Column({ space: 2 }) {
+        Text(this.getMiniBarVideo()?.title ?? '')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.yourtube_text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if ((this.getMiniBarVideo()?.author ?? '').length > 0) {
+          Text(this.getMiniBarVideo()?.author ?? '')
+            .fontSize(11)
+            .fontColor($r('app.color.yourtube_text_secondary'))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      .onClick(() => {
+        this.resumeFromMiniBar();
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(this.miniBarIsPlaying ? $r('sys.symbol.pause') : $r('sys.symbol.play_fill'))
+          .fontSize(20)
+          .fontColor([$r('app.color.yourtube_text_primary')])
+          .symbolEffect(
+            this.miniBarPlaySymbolEffect,
+            this.uiConfig.isAnimation ? this.miniBarPlayTrigger : -1
+          )
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .flexShrink(0)
+      .accessibilityText($r('app.string.yt_action_audio_only_play'))
+      .onClick(() => {
+        if (this.uiConfig.isAnimation) {
+          this.miniBarPlayTrigger += 1;
+        }
+        const ctrl = PlayerSession.getInstance().controller;
+        if (ctrl.getPlaybackState().isPlaying) {
+          ctrl.syncPause();
+        } else {
+          ctrl.syncPlay();
+        }
+      })
+
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.xmark'))
+          .fontSize(15)
+          .fontColor([$r('app.color.yourtube_text_secondary')])
+      }
+      .width(32)
+      .height(32)
+      .borderRadius(16)
+      .margin({ right: 6 })
+      .flexShrink(0)
+      .accessibilityText($r('app.string.yt_action_close'))
+      .onClick(() => {
+        PlayerSession.getInstance().stopPlayback();
+      })
+    }
+    .width('100%')
+    .height(52)
+    .alignItems(VerticalAlign.Center)
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      this.miniBarExpanded = Number(newArea.width) >= 120;
+    })
+  }
+  /** Monotonic sequence guard against concurrent/double-tap openVideoDetail() calls across async awaits. */
+  private openVideoSeq: number = 0;
+  /** Re-entrancy guard while back-key PiP init/startPiP() is in flight. */
+  private pipStartInFlight: boolean = false;
 
   // 语言与地区选项数据
   @State private appLangItems: LanguagePickerItem[] = [];
@@ -242,8 +415,21 @@ struct Index {
    * 整体替换会让整棵子树重渲染，开关的动画被重启（表现为"打开又关闭"）。
    */
   private updateUiConfig(mutator: (cfg: UIConfig) => void): void {
+    const prevSubLang = this.uiConfig.subtitleTranslateLanguage;
+    const prevTransLang = this.uiConfig.translationLanguage;
+    const prevUserLang = this.uiConfig.userLanguage;
     mutator(this.uiConfig);
     this.applyAndSaveConfig(this.uiConfig);
+    if (this.uiConfig.subtitleTranslateLanguage !== prevSubLang
+      || this.uiConfig.translationLanguage !== prevTransLang
+      || this.uiConfig.userLanguage !== prevUserLang) {
+      TranslationService.clearCache();
+      const hostContext = this.getUIContext()?.getHostContext() as common.UIAbilityContext | undefined;
+      if (hostContext) {
+        YouTubePlayService.getInstance(hostContext).clearPrefetchCache();
+      }
+      PlayerSession.getInstance().refreshAutoTranslatedSubtitleTracks();
+    }
   }
 
   private updatePlaybackConfig(mutator: (cfg: PlaybackConfig) => void): void {
@@ -288,6 +474,7 @@ struct Index {
     this.uiConfig = defaultUiConfig;
     UIConfig.saveToPreferences(defaultUiConfig);
     ThemeManager.apply(defaultUiConfig.colorPreset);
+    MaterialUtil.setPreferredLevel(defaultUiConfig.immersiveMaterialLevel);
 
     // 2. 重置 PlaybackConfig 为默认值
     const defaultPlaybackConfig = new PlaybackConfig();
@@ -596,8 +783,10 @@ struct Index {
     }
     this.initLanguageSettings();
     this.bindActionHub();
-    // 沉浸光感能力检测：支持则注入 ADAPTIVE/ADAPTIVE，不支持则 undefined（让 HdsTabs / titleBar 走默认渲染）
-    this.immersiveMaterialEffect = MaterialUtil.getSystemMaterialEffect();
+    // 沉浸光感能力检测：按用户档位注入，不支持的设备返回 undefined（让 HdsTabs / titleBar 走默认渲染）
+    MaterialUtil.setPreferredLevel(this.uiConfig.immersiveMaterialLevel);
+    this.immersiveMaterialEffect = MaterialUtil.getSystemMaterialEffect(this.uiConfig.immersiveMaterialLevel);
+    this.syncMiniBarPlaybackSubscription();
     // PiP 恢复：不手动 push 播放页。系统经 navigationId 自动还原出一个播放页，
     // 新页面 XComponent onLoad 会把新 surfaceId 透传给引擎，由 native 运行时把 mpv
     // 重定向到新 surface（见 player_napi SetVideoSurfaceId 的 surface-redirect 分支）。
@@ -820,7 +1009,6 @@ struct Index {
    */
   private handleLoginSuccess(): void {
     AuthStateHelper.refresh();
-    AuthStateHelper.reconcilePlaybackClient();
     this.refreshHomeAfterAuthChange();
     this.syncUserLibraryAfterLogin();
   }
@@ -1134,19 +1322,26 @@ struct Index {
     preserveQueue: boolean = false,
     audioOnly: boolean = false
   ): Promise<void> {
+    const seq = ++this.openVideoSeq;
+    this.pipStartInFlight = false;
     const queueManager = PlayQueueManager.getInstance();
     const session = PlayerSession.getInstance();
     const hadPiP = session.isPiPActive || session.isPipHandoffPending || session.isPipRestoring
       || PiPManager.getInstance().isReady;
     const playerPageAtTop = this.isPlayerPageAtTop();
-    logger.info(`openVideoDetail: video=${video.videoId} source=${sourceHint ? sourceHint.type : 'adhoc'} `
+    logger.info(`openVideoDetail: seq=${seq} video=${video.videoId} source=${sourceHint ? sourceHint.type : 'adhoc'} `
       + `queueType=${queueManager.sourceType} audioOnly=${audioOnly} hadPiP=${hadPiP} atTop=${playerPageAtTop}`);
 
     AppStorage.setOrCreate('playerLoading', true);
     // Orderly PiP teardown: invalidate old PiP controller immediately and wait briefly
     // for system stopPiP() to release the old PiP surface before opening the new session.
     await PiPManager.getInstance().destroyAndAwaitStop(250);
+    if (seq !== this.openVideoSeq) {
+      logger.info(`openVideoDetail superseded during PiP stop: seq=${seq} current=${this.openVideoSeq} video=${video.videoId}`);
+      return;
+    }
 
+    const latestAtTop = this.isPlayerPageAtTop();
     // Every external open starts an independent playback session (new sessionId, fresh
     // config snapshot from Settings, independent queue). Detach old native surface whenever
     // PiP was active or PlayerPage is not already mounted at top so MPV waits for the new
@@ -1154,7 +1349,7 @@ struct Index {
     session.startNewSession({
       audioOnly: audioOnly,
       preserveQueue: preserveQueue,
-      clearSurface: hadPiP || !playerPageAtTop,
+      clearSurface: hadPiP || !latestAtTop,
     });
 
     // If a source hint is provided, pre-load the queue from that source.
@@ -1210,14 +1405,16 @@ struct Index {
     this.selectedVideo = video;
     this.showOptions = false;
     AppStorage.setOrCreate('selectedVideo', video);
+    // Always bump playerOpenSeq on every external open (before push/moveToTop):
+    // HarmonyOS AceNavigation caches/reserves a popped PiP PlayerPage node, so
+    // pushPath('PlayerPage') can reuse the existing component without firing
+    // aboutToAppear(), and re-opening the same VideoItem won't trigger @Watch('video').
+    AppStorage.setOrCreate('playerOpenSeq', (AppStorage.get<number>('playerOpenSeq') ?? 0) + 1);
 
     const movedIndex = this.navPathStack.moveToTop('PlayerPage');
     if (movedIndex === -1) {
       this.navPathStack.pushPath({ name: 'PlayerPage' });
     } else {
-      // Reused PlayerPage: bump openSeq AFTER beginPrepare so it reloads for the new sessionId
-      // even when the same videoId is re-opened.
-      AppStorage.setOrCreate('playerOpenSeq', (AppStorage.get<number>('playerOpenSeq') ?? 0) + 1);
       logger.info('PlayerPage moved to top or already at top, reloading for new session');
     }
   }
@@ -1262,33 +1459,6 @@ struct Index {
   private async openUserPage(channel: SearchChannelItem): Promise<void> {
     this.showOptions = false;
     this.navPathStack.pushPath({ name: 'UserPage', param: channel });
-  }
-
-  /**
-   * 主页维度切换（长视频 ↔ 短视频）。
-   *
-   * 首页同时维护两份列表（同一份 feed 按 isShort 拆开），切换只换显示的那
-   * 一份，不重新请求；数据源换 key 序列由首页内容侧同步。
-   * 这是原「主页 Shorts 悬浮球」的替代入口：全屏 Shorts 模式整体停用
-   * （ShortsPage / FloatingShortsBall 代码保留，入口不再挂载；恢复时把
-   *  build() 里那段挂载放回去 + 恢复 Options 里的开关）。
-   */
-  private isShortHomeMode(): boolean {
-    return this.uiConfig.homeFeedMode === 'short';
-  }
-
-  private homeModeMenuIcon(): Resource {
-    return this.isShortHomeMode()
-      ? $r('sys.symbol.list_bullet_square')
-      : $r('sys.symbol.play_round_rectangle');
-  }
-
-  private toggleHomeFeedMode(): void {
-    const next = this.isShortHomeMode() ? 'long' : 'short';
-    this.uiConfig.homeFeedMode = next;
-    UIConfig.saveToPreferences(this.uiConfig);
-    logger.info(`[HomeFeed] stage=mode_toggle mode=${next}`);
-    this.homeTabController.switchMode(next);
   }
 
   /**
@@ -1531,8 +1701,21 @@ struct Index {
     const base: HdsTabsFloatingStyle = {
       barBottomMargin: bottomMargin
     };
+    if (MaterialUtil.isHandednessAdaptiveDevice()) {
+      base.adaptToHandedness = true;
+    }
     if (this.immersiveMaterialEffect !== undefined) {
       base.systemMaterialEffect = this.immersiveMaterialEffect;
+    }
+    if (this.shouldShowMiniBar()) {
+      base.miniBar = {
+        miniBarBuilder: (): void => {
+          this.AudioMiniBarBuilder();
+        },
+        onBarStyleChange: (miniBarStyle: HdsBarStyle): void => {
+          this.miniBarExpanded = miniBarStyle === HdsBarStyle.EXPAND;
+        }
+      };
     }
     return base;
   }
@@ -1560,6 +1743,7 @@ struct Index {
         .vertical(false)
         .scrollable(true)
         .barOverlap(true)
+        .barBackgroundBlurStyle(BlurStyle.COMPONENT_THICK)
         .blurStrategy(BlurStrategy.ADAPTIVE)
         // 内容页切换动画：系统规定"页签用 BottomTabBarStyle 时 animationDuration 默认 0"
         // （表现为直接闪现）。这里显式恢复 300ms——点击切换的默认曲线即官方非线性
@@ -1608,7 +1792,9 @@ struct Index {
           })
             .width('100%')
             .height('100%')
-            .transition(TransitionEffect.OPACITY.animation({ duration: 250 }))
+            .transition(this.uiConfig.isAnimation
+              ? TransitionEffect.OPACITY.animation({ duration: 250 })
+              : TransitionEffect.IDENTITY)
         }
 
       }
@@ -1728,17 +1914,22 @@ struct Index {
         } else {
           const session = PlayerSession.getInstance();
           const pip = PiPManager.getInstance();
+          if (this.pipStartInFlight) {
+            logger.info('onBackPressed ignored: PiP startup already in flight');
+            return true;
+          }
           const backState = session.playerState;
-          // 返回键进入画中画：pipOnReturn 且设备支持且未激活，且必须已有真实播放上下文——
-          // 正在播放/暂停/缓冲/就绪，或播放源已提交（URL 已获取并装入引擎，LOADING/IDLE
-          // 的「继续看」语义）。提取中、还没拿到 URL、或源提交失败时返回不弹 PiP（否则
-          // 会开出一个空画中画）；此时走 release 分支，代际守卫会丢弃迟到的在飞结果。
+          // 返回键进入画中画（方案 B）：pipOnReturn 且设备支持且未激活，且已有真实播放上下文——
+          // 正在播放/暂停/缓冲/就绪，或已提交源正在加载（LOADING/IDLE + hasCommittedSource）；
+          // 明确排除 ERROR / RELEASED / 提取中（未拿到 URL），避免弹出无法恢复的空/错小窗。
           // 仅音频会话：禁止 PiP，任何返回直接 release。
-          const hasLivePlaybackContext = backState === PlayerState.PLAYING
-            || backState === PlayerState.PAUSED
-            || backState === PlayerState.BUFFERING
-            || backState === PlayerState.READY
-            || session.hasCommittedSource;
+          const hasLivePlaybackContext = backState !== PlayerState.ERROR
+            && backState !== PlayerState.RELEASED
+            && (backState === PlayerState.PLAYING
+              || backState === PlayerState.PAUSED
+              || backState === PlayerState.BUFFERING
+              || backState === PlayerState.READY
+              || session.hasCommittedSource);
           const canEnterPiP = this.playbackConfig.pipOnReturn
             && pip.isPiPSupported()
             && !session.isPiPActive
@@ -1746,21 +1937,41 @@ struct Index {
             && hasLivePlaybackContext;
           logger.info(`onBackPressed canEnterPiP=${canEnterPiP} | pipOnReturn=${this.playbackConfig.pipOnReturn} supported=${pip.isPiPSupported()} isReady=${pip.isReady} isPiPActive=${session.isPiPActive} audioOnly=${session.isAudioOnlyMode} state=${backState} inFlight=${session.hasInFlightPlayback} committed=${session.hasCommittedSource}`);
           if (canEnterPiP) {
+            const backSessionId = session.sessionId;
+            this.pipStartInFlight = true;
             // 返回 = 弹 PiP：先锁定 PIP 呈现态（视频保持 ON），再 startPiP + pop。
             PlayerPresentation.onPipStarted();
             session.beginPipHandoff();
             const cancelPipStart = (reason: string): void => {
-              session.cancelPipHandoff();
-              PlayerPresentation.onPipStopped(false);
+              this.pipStartInFlight = false;
+              if (session.sessionId === backSessionId) {
+                session.cancelPipHandoff();
+                PlayerPresentation.onPipStopped(false);
+              }
               logger.warn(`${reason}; keeping PlayerPage visible`);
             };
             const startAndPop = (): void => {
+              if (session.sessionId !== backSessionId || !this.isPlayerPageAtTop()) {
+                this.pipStartInFlight = false;
+                logger.info(`onBackPressed PiP start aborted before startPiP: session changed (${backSessionId} -> ${session.sessionId})`);
+                return;
+              }
               pip.startPiP().then((started: boolean) => {
+                this.pipStartInFlight = false;
+                if (session.sessionId !== backSessionId) {
+                  logger.info(`onBackPressed PiP start superseded after startPiP (${backSessionId} -> ${session.sessionId})`);
+                  if (started) {
+                    pip.stopPiP().catch(() => {});
+                  }
+                  return;
+                }
                 if (!started) {
                   cancelPipStart('startPiP on back failed');
                   return;
                 }
-                this.navPathStack.pop();
+                if (this.isPlayerPageAtTop()) {
+                  this.navPathStack.pop();
+                }
               }).catch((e: Error) => {
                 cancelPipStart(`startPiP on back failed: ${e.message}`);
               });
@@ -1768,10 +1979,13 @@ struct Index {
             if (pip.isReady) {
               startAndPop();
             } else {
-              // 切视频时旧 PiP 控制器已随 onVideoChange 销毁：趁页面还在，先补建
-              // （比例回退 16:9；新源流到达时播放页续传会 updateContentSize 修正）。
               const hostContext = this.getUIContext()?.getHostContext() as common.UIAbilityContext;
               pip.init(hostContext, 16, 9).then((ok: boolean) => {
+                if (session.sessionId !== backSessionId || !this.isPlayerPageAtTop()) {
+                  this.pipStartInFlight = false;
+                  logger.info(`onBackPressed PiP init superseded (${backSessionId} -> ${session.sessionId})`);
+                  return;
+                }
                 if (ok && pip.isReady) {
                   startAndPop();
                   return;
@@ -1781,6 +1995,20 @@ struct Index {
                 cancelPipStart(`PiP init on back failed: ${e.message}`);
               });
             }
+            return true;
+          }
+          // 仅音频模式返回：若在支持的手机/平板/2in1 且存在存活播放上下文，保留音频会话并退回主界面显示 HdsTabs 迷你栏；
+          // 严格与画中画互斥（canEnterPiP 已排除 audioOnly 且 !session.isPiPActive）。
+          const canEnterMiniBar = session.isAudioOnlyMode
+            && !session.isPiPActive
+            && !session.isPipHandoffPending
+            && !session.isPipRestoring
+            && hasLivePlaybackContext
+            && MaterialUtil.isHandednessAdaptiveDevice();
+          if (canEnterMiniBar) {
+            logger.info(`onBackPressed enterMiniBarMode video=${session.currentVideo?.videoId || ''} state=${backState}`);
+            session.enterMiniBarMode();
+            this.navPathStack.pop();
             return true;
           }
           session.release(true);

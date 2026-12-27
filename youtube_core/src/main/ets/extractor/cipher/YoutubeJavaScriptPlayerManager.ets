@@ -6,6 +6,7 @@ import { YouTubeHttpClient } from '../../network/YouTubeHttpClient';
 import { PipePipeApiDecoder, PlayerMetadata, SolveResult } from './PipePipeApiDecoder';
 import { WebClientVersionResolver } from '../../common/WebClientVersionResolver';
 import { SessionIdentityManager } from '../identity/SessionIdentityManager';
+import { currentSabrAuthContextKey, isGuestAuthContextKey } from '../identity/SabrAuthContext';
 
 const logger = YTCoreLogger.getInstance('YoutubeJavaScriptPlayerManager');
 
@@ -94,29 +95,37 @@ export class YoutubeJavaScriptPlayerManager {
   /** Session-pinned visitorData. YouTube web keeps ONE visitorData per visit and
    *  mints every PoToken against it; our player responses instead return a fresh
    *  visitorData per video, which forced BotGuard to re-initialize (~2s) on every
-   *  mint. Pin once per app session: prefer the prewarmed watch-page value, else
-   *  adopt the first player-response value. After an identity invalidation
-   *  (ROTATE_IDENTITY) the order flips — the fresh player-response value wins so
-   *  the rotation lands on a new identity. The pin itself lives in
-   *  SessionIdentityManager. Never log the value itself. */
-  static getSessionVisitorData(responseVisitorData?: string): string {
-    const existing = SessionIdentityManager.current();
+   *  mint. Pin once per app session **per auth context**: prefer the prewarmed
+   *  watch-page value, else adopt the first player-response value. After an
+   *  identity invalidation (ROTATE_IDENTITY) the order flips — the fresh
+   *  player-response value wins so the rotation lands on a new identity. The pin
+   *  itself lives in SessionIdentityManager (keyed by ctxKey; omitted = current
+   *  context). Never log the value itself. */
+  static getSessionVisitorData(responseVisitorData?: string, ctxKey?: string): string {
+    const resolvedKey = ctxKey && ctxKey.length > 0 ? ctxKey : currentSabrAuthContextKey();
+    const existing = SessionIdentityManager.current(resolvedKey);
     if (existing) {
       return existing.visitorData;
     }
-    const repinAfterInvalidate = SessionIdentityManager.wasInvalidatedSinceLastPin();
+    const repinAfterInvalidate = SessionIdentityManager.wasInvalidatedSinceLastPin(resolvedKey);
+    // The startup prewarm watch page is fetched anonymously; its visitorData
+    // belongs to the guest context only. An authenticated context must pin its
+    // own player-response or authenticated-home-bootstrap identity instead of
+    // mixing an anonymous visitorData with an account-bound PoToken.
+    const prewarmed = isGuestAuthContextKey(resolvedKey)
+      ? YoutubeJavaScriptPlayerManager.prewarmedVisitorData : '';
     const pinned = repinAfterInvalidate
-      ? (responseVisitorData || YoutubeJavaScriptPlayerManager.prewarmedVisitorData || '')
-      : (YoutubeJavaScriptPlayerManager.prewarmedVisitorData || responseVisitorData || '');
+      ? (responseVisitorData || prewarmed || '')
+      : (prewarmed || responseVisitorData || '');
     if (pinned) {
-      SessionIdentityManager.pin(pinned);
+      SessionIdentityManager.pin(pinned, resolvedKey);
       if (repinAfterInvalidate) {
         const source = !!responseVisitorData && pinned === responseVisitorData
           ? 'player_response' : 'prewarm';
         logger.info(`[CipherWarmup] stage=visitorData repin_after_invalidate source=${source}`);
       } else {
         logger.info(`[CipherWarmup] stage=visitorData session_pin source=${
-          YoutubeJavaScriptPlayerManager.prewarmedVisitorData ? 'prewarm' : 'player_response'}`);
+          prewarmed ? 'prewarm' : 'player_response'}`);
       }
     }
     return pinned;
@@ -128,8 +137,26 @@ export class YoutubeJavaScriptPlayerManager {
    * player response, and tokens minted against the old identity must be
    * discarded by the caller's provider.
    */
-  static resetSessionVisitorData(): void {
-    SessionIdentityManager.invalidate();
+  static resetSessionVisitorData(ctxKey?: string): void {
+    SessionIdentityManager.invalidate(ctxKey);
+  }
+
+  /** 凭据变更（登录 / 登出 / 换号）：所有上下文的 pin 一起作废。 */
+  static resetAllSessionVisitorData(): void {
+    SessionIdentityManager.invalidateAll();
+  }
+
+  /**
+   * Drop the startup-captured visitorData. It belongs to the credential state
+   * it was captured under, so a context that has no pin yet must not adopt it
+   * after a state switch — the next extraction pins its own player-response
+   * value instead.
+   */
+  static resetPrewarmedVisitorData(): void {
+    if (YoutubeJavaScriptPlayerManager.prewarmedVisitorData.length > 0) {
+      logger.info('[CipherWarmup] prewarmed visitorData dropped (auth state changed)');
+    }
+    YoutubeJavaScriptPlayerManager.prewarmedVisitorData = '';
   }
 
   /**
@@ -172,20 +199,23 @@ export class YoutubeJavaScriptPlayerManager {
     if (disk && (disk.signatureTimestamp ?? 0) > 0
       && Date.now() - disk.validatedAt < YoutubeJavaScriptPlayerManager.STARTUP_META_TTL_MS) {
       try {
+        const diskSts = disk.signatureTimestamp ?? 0;
+        YoutubeJavaScriptPlayerManager.requireVariantFamily(disk.playerJsUrl, 'disk_meta', diskSts);
+        const prepared = await cipher.preparePlayer(disk.playerId, disk.preprocessedPlayer) as NativePrepareResult;
+        YoutubeJavaScriptPlayerManager.requireSolvers(prepared, 'disk_meta');
+        YoutubeJavaScriptPlayerManager.prepared.add(disk.playerId);
+        YoutubeJavaScriptPlayerManager.setReady(disk.playerId, 'disk');
+        // Publish STS only AFTER local JSVM is confirmed READY so a failed 8-digit
+        // tcl disk cache can never leak into the 5-digit remote decoder fallback.
         PipePipeApiDecoder.setLocalMetadata({
           playerId: disk.playerId,
-          signatureTimestamp: disk.signatureTimestamp ?? 0
+          signatureTimestamp: diskSts
         });
         if (disk.webClientVersion && disk.webClientVersion.length > 0) {
           WebClientVersionResolver.setCached(disk.webClientVersion);
         }
-        const prepared = await cipher.preparePlayer(disk.playerId, disk.preprocessedPlayer) as NativePrepareResult;
-        YoutubeJavaScriptPlayerManager.requireVariantFamily(disk.playerJsUrl, 'disk_meta');
-        YoutubeJavaScriptPlayerManager.requireSolvers(prepared, 'disk_meta');
-        YoutubeJavaScriptPlayerManager.prepared.add(disk.playerId);
-        YoutubeJavaScriptPlayerManager.setReady(disk.playerId, 'disk');
         logger.info(`[CipherWarmup] stage=ready source=DISK_META player=${disk.playerId} `
-          + `sts=${disk.signatureTimestamp} elapsed=${Date.now() - startedAt}ms`);
+          + `sts=${diskSts} elapsed=${Date.now() - startedAt}ms`);
         YoutubeJavaScriptPlayerManager.prewarmFromNetwork(client).then((ok: boolean) => {
           logger.info(`[CipherWarmup] stage=background_verify ok=${ok}`);
         }).catch((e: Error) => {
@@ -224,7 +254,12 @@ export class YoutubeJavaScriptPlayerManager {
         logger.info('[CipherWarmup] stage=visitorData captured');
         YoutubeJavaScriptPlayerManager.notifyVisitorData(vdMatch[1]);
       }
-      if (signatureTimestamp > 0) {
+      const isExtendedSts = YoutubeJavaScriptPlayerManager.isExtendedStsFamily(signatureTimestamp);
+      // 5-digit STS matches both local JSVM and the remote PipePipe decoder, so it is safe
+      // to publish immediately. 8-digit `tcl` STS ONLY works with local JSVM — defer
+      // publishing it until local prepare succeeds so a COOLDOWN/DISABLED fallback never
+      // pairs an 8-digit tcl /player response with the remote 5-digit decoder (HTTP 403).
+      if (signatureTimestamp > 0 && !isExtendedSts) {
         PipePipeApiDecoder.setLocalMetadata({
           playerId: playerId,
           signatureTimestamp: signatureTimestamp
@@ -233,6 +268,8 @@ export class YoutubeJavaScriptPlayerManager {
         // player JS so the next cold start can take the disk fast path.
         YoutubeJavaScriptPlayerManager.persistStartupMeta(signatureTimestamp, true);
         logger.info(`[CipherWarmup] stage=metadata player=${playerId} sts=${signatureTimestamp}`);
+      } else if (signatureTimestamp > 0) {
+        logger.info(`[CipherWarmup] stage=metadata_deferred player=${playerId} sts=${signatureTimestamp} family=tcl`);
       }
 
       const cached = YoutubeJavaScriptPlayerManager.readDiskCache();
@@ -240,11 +277,18 @@ export class YoutubeJavaScriptPlayerManager {
         && (cached.playerJsUrl === playerJsUrl
           || YoutubeJavaScriptPlayerManager.isTrustedPlayerJsUrl(playerId, cached.playerJsUrl))) {
         try {
+          YoutubeJavaScriptPlayerManager.requireVariantFamily(cached.playerJsUrl, 'disk', signatureTimestamp);
           const prepared = await cipher.preparePlayer(playerId, cached.preprocessedPlayer) as NativePrepareResult;
-          YoutubeJavaScriptPlayerManager.requireVariantFamily(cached.playerJsUrl, 'disk');
           YoutubeJavaScriptPlayerManager.requireSolvers(prepared, 'disk');
           YoutubeJavaScriptPlayerManager.prepared.add(playerId);
           YoutubeJavaScriptPlayerManager.setReady(playerId, 'disk');
+          if (signatureTimestamp > 0 && isExtendedSts) {
+            PipePipeApiDecoder.setLocalMetadata({
+              playerId: playerId,
+              signatureTimestamp: signatureTimestamp
+            });
+            YoutubeJavaScriptPlayerManager.persistStartupMeta(signatureTimestamp, true);
+          }
           logger.info(`[CipherWarmup] stage=ready source=DISK player=${playerId} elapsed=${Date.now() - startedAt}ms`);
           return true;
         } catch (e) {
@@ -253,7 +297,19 @@ export class YoutubeJavaScriptPlayerManager {
           logger.warn(`[CipherWarmup] stage=disk_cache_unusable player=${playerId} refetch=true`, e);
         }
       }
-      const result = await YoutubeJavaScriptPlayerManager.prepareLocalPlayer(playerId, playerJsUrl, client);
+      const result = await YoutubeJavaScriptPlayerManager.prepareLocalPlayer(
+        playerId, playerJsUrl, client, signatureTimestamp);
+      if (result && signatureTimestamp > 0 && isExtendedSts) {
+        PipePipeApiDecoder.setLocalMetadata({
+          playerId: playerId,
+          signatureTimestamp: signatureTimestamp
+        });
+        YoutubeJavaScriptPlayerManager.persistStartupMeta(signatureTimestamp, true);
+        logger.info(`[CipherWarmup] stage=metadata_committed player=${playerId} sts=${signatureTimestamp} family=tcl`);
+      } else if (!result && isExtendedSts) {
+        logger.warn(`[CipherWarmup] stage=tcl_local_unavailable player=${playerId} sts=${signatureTimestamp} `
+          + '— withholding 8-digit STS so extraction uses remote 5-digit latest-player');
+      }
       logger.info(`[CipherWarmup] stage=ready source=NETWORK player=${playerId} success=${result} elapsed=${Date.now() - startedAt}ms`);
       return result;
     } catch (e) {
@@ -276,17 +332,18 @@ export class YoutubeJavaScriptPlayerManager {
   }
 
   private static writeDiskCache(playerId: string, playerJsUrl: string,
-    preprocessedPlayer: string): void {
+    preprocessedPlayer: string, expectedSts?: number): void {
     if (!YoutubeJavaScriptPlayerManager.cachePath) return;
     try {
       const meta = PipePipeApiDecoder.peekCachedMetadata();
+      const sts = (expectedSts && expectedSts > 0) ? expectedSts : (meta?.signatureTimestamp ?? 0);
       const cache: CipherDiskCache = {
         version: YoutubeJavaScriptPlayerManager.CACHE_VERSION,
         playerId: playerId,
         playerJsUrl: playerJsUrl,
         preprocessedPlayer: preprocessedPlayer,
         validatedAt: Date.now(),
-        signatureTimestamp: meta?.signatureTimestamp ?? 0,
+        signatureTimestamp: sts,
         webClientVersion: WebClientVersionResolver.peekCached()
       };
       const file = fs.openSync(YoutubeJavaScriptPlayerManager.cachePath,
@@ -373,6 +430,23 @@ export class YoutubeJavaScriptPlayerManager {
     return YoutubeJavaScriptPlayerManager.states.get(playerId) ?? LocalCipherState.IDLE;
   }
 
+  /** True when the local JSVM has a validated, solver-bearing player ready for this playerId. */
+  static isLocalReady(playerId: string): boolean {
+    return playerId.length > 0
+      && YoutubeJavaScriptPlayerManager.getLocalState(playerId) === LocalCipherState.READY
+      && YoutubeJavaScriptPlayerManager.prepared.has(playerId);
+  }
+
+  /**
+   * True for YouTube's 8-digit `tcl` signatureTimestamp family (digits > 5).
+   * Unlike the standard 5-digit family, 8-digit STS responses MUST be decoded by
+   * the matching local `_tcl.vflset` JSVM — the remote PipePipe API decodes with
+   * the 5-digit family and produces a wrong `n` that 403s on googlevideo.
+   */
+  static isExtendedStsFamily(sts: number): boolean {
+    return sts > 0 && String(Math.floor(sts)).length > 5;
+  }
+
   private static setReady(playerId: string, source: string): void {
     YoutubeJavaScriptPlayerManager.states.set(playerId, LocalCipherState.READY);
     YoutubeJavaScriptPlayerManager.failedUntil.delete(playerId);
@@ -383,6 +457,14 @@ export class YoutubeJavaScriptPlayerManager {
     const failures = (YoutubeJavaScriptPlayerManager.failureCounts.get(playerId) ?? 0) + 1;
     YoutubeJavaScriptPlayerManager.failureCounts.set(playerId, failures);
     YoutubeJavaScriptPlayerManager.prepared.delete(playerId);
+    // Drop any cached 8-digit `tcl` metadata for this player so subsequent
+    // extractions do not pair an 8-digit STS with the 5-digit remote decoder.
+    const cached = PipePipeApiDecoder.peekCachedMetadata();
+    if (cached && cached.playerId === playerId
+      && YoutubeJavaScriptPlayerManager.isExtendedStsFamily(cached.signatureTimestamp)) {
+      PipePipeApiDecoder.invalidatePlayerMetadata();
+      logger.warn(`[CipherState] invalidated 8-digit tcl STS=${cached.signatureTimestamp} for failed player=${playerId}`);
+    }
     if (failures >= YoutubeJavaScriptPlayerManager.MAX_LOCAL_FAILURES) {
       YoutubeJavaScriptPlayerManager.states.set(playerId, LocalCipherState.DISABLED);
       YoutubeJavaScriptPlayerManager.failedUntil.delete(playerId);
@@ -396,7 +478,7 @@ export class YoutubeJavaScriptPlayerManager {
   }
 
   static async prepareLocalPlayer(playerId: string, playerJsUrl: string,
-    client: YouTubeHttpClient): Promise<boolean> {
+    client: YouTubeHttpClient, expectedSts?: number): Promise<boolean> {
     const state = YoutubeJavaScriptPlayerManager.getLocalState(playerId);
     if (state === LocalCipherState.READY && YoutubeJavaScriptPlayerManager.prepared.has(playerId)) return true;
     if (state === LocalCipherState.DISABLED) return false;
@@ -405,8 +487,8 @@ export class YoutubeJavaScriptPlayerManager {
     const existing = YoutubeJavaScriptPlayerManager.preparing.get(playerId);
     if (existing) return existing;
     YoutubeJavaScriptPlayerManager.states.set(playerId, LocalCipherState.PREPARING);
-    logger.info(`[CipherState] player=${playerId} state=PREPARING attempt=${(YoutubeJavaScriptPlayerManager.failureCounts.get(playerId) ?? 0) + 1}`);
-    const task = YoutubeJavaScriptPlayerManager.prepareLocalPlayerInner(playerId, playerJsUrl, client);
+    logger.info(`[CipherState] player=${playerId} state=PREPARING attempt=${(YoutubeJavaScriptPlayerManager.failureCounts.get(playerId) ?? 0) + 1} sts=${expectedSts ?? 0}`);
+    const task = YoutubeJavaScriptPlayerManager.prepareLocalPlayerInner(playerId, playerJsUrl, client, expectedSts);
     YoutubeJavaScriptPlayerManager.preparing.set(playerId, task);
     try { return await task; }
     finally { YoutubeJavaScriptPlayerManager.preparing.delete(playerId); }
@@ -465,8 +547,10 @@ export class YoutubeJavaScriptPlayerManager {
 
   /** Throws when the variant would decode `n` with a different family than the
    *  signatureTimestamp we send on /player (see variantMatchesStsFamily). */
-  private static requireVariantFamily(playerJsUrl: string, stage: string): void {
-    const sts = PipePipeApiDecoder.peekCachedMetadata()?.signatureTimestamp ?? 0;
+  private static requireVariantFamily(playerJsUrl: string, stage: string, expectedSts?: number): void {
+    const sts = (expectedSts && expectedSts > 0)
+      ? expectedSts
+      : (PipePipeApiDecoder.peekCachedMetadata()?.signatureTimestamp ?? 0);
     if (!YoutubeJavaScriptPlayerManager.variantMatchesStsFamily(playerJsUrl, sts)) {
       throw new Error(
         `Player JS family does not match signatureTimestamp (${stage} stsDigits=${String(sts).length})`);
@@ -482,12 +566,13 @@ export class YoutubeJavaScriptPlayerManager {
     variantUrl: string,
     client: YouTubeHttpClient,
     startedAt: number,
-    variantTag: string
+    variantTag: string,
+    expectedSts?: number
   ): Promise<void> {
     if (!YoutubeJavaScriptPlayerManager.isTrustedPlayerJsUrl(playerId, variantUrl)) {
       throw new Error('Rejected untrusted Player JS URL');
     }
-    YoutubeJavaScriptPlayerManager.requireVariantFamily(variantUrl, variantTag);
+    YoutubeJavaScriptPlayerManager.requireVariantFamily(variantUrl, variantTag, expectedSts);
     const response = await client.get(variantUrl, {
       'Accept': 'text/javascript,application/javascript;q=0.9,*/*;q=0.1',
       'Referer': 'https://www.youtube.com/'
@@ -510,16 +595,16 @@ export class YoutubeJavaScriptPlayerManager {
     YoutubeJavaScriptPlayerManager.prepared.add(playerId);
     YoutubeJavaScriptPlayerManager.setReady(playerId, 'network');
     YoutubeJavaScriptPlayerManager.writeDiskCache(
-      playerId, variantUrl, preprocessResult.preprocessed_player);
+      playerId, variantUrl, preprocessResult.preprocessed_player, expectedSts);
     logger.info(`[CipherRoute] route=LOCAL_JSVM stage=prepare variant=${variantTag} player=${playerId} hasN=${prepared.hasN} hasSig=${prepared.hasSig} elapsed=${Date.now() - startedAt}ms`);
   }
 
   private static async prepareLocalPlayerInner(playerId: string, playerJsUrl: string,
-    client: YouTubeHttpClient): Promise<boolean> {
+    client: YouTubeHttpClient, expectedSts?: number): Promise<boolean> {
     const startedAt = Date.now();
     try {
       await YoutubeJavaScriptPlayerManager.fetchAndPrepareVariant(
-        playerId, playerJsUrl, client, startedAt, 'primary');
+        playerId, playerJsUrl, client, startedAt, 'primary', expectedSts);
       return true;
     } catch (primaryErr) {
       if (YoutubeJavaScriptPlayerManager.isValidPlayerId(playerId)
@@ -528,7 +613,7 @@ export class YoutubeJavaScriptPlayerManager {
         logger.warn(`[CipherRoute] route=LOCAL_JSVM stage=primary_failed player=${playerId} retry=tv_ias`, primaryErr);
         try {
           await YoutubeJavaScriptPlayerManager.fetchAndPrepareVariant(
-            playerId, fallbackUrl, client, startedAt, 'tv_ias');
+            playerId, fallbackUrl, client, startedAt, 'tv_ias', expectedSts);
           return true;
         } catch (fallbackErr) {
           YoutubeJavaScriptPlayerManager.markFailure(playerId, 'prepare');

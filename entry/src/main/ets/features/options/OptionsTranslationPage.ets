@@ -231,7 +231,6 @@ export struct OptionsTranslationPage {
               title: $r('app.string.yt_ai_translate_engine'),
               options: this.getEngineOptions(),
               selectedIndex: Math.max(0, TRANSLATION_ENGINES.indexOf(this.engine)),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 this.engine = TRANSLATION_ENGINES[index];
@@ -273,7 +272,7 @@ export struct OptionsTranslationPage {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .borderRadius(SECTION_CARD_RADIUS)
           .clip(true)
-          .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+          .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
         } else if (this.engine === 'llm') {
           ListItem() {
             PlaybackSectionTitle({ title: $r('app.string.yt_ai_translate_llm_section') })
@@ -297,7 +296,7 @@ export struct OptionsTranslationPage {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .borderRadius(SECTION_CARD_RADIUS)
           .clip(true)
-          .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+          .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
         } else if (this.engine === 'custom') {
           ListItem() {
             PlaybackSectionTitle({ title: $r('app.string.yt_translation_engine_custom') })
@@ -314,7 +313,6 @@ export struct OptionsTranslationPage {
                 title: $r('app.string.yt_translation_custom_method'),
                 options: this.getMethodOptions(),
                 selectedIndex: this.customMethod === 'GET' ? 1 : 0,
-                fontColor: this.params.themeColor,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   this.customMethod = index === 1 ? 'GET' : 'POST';
@@ -340,18 +338,20 @@ export struct OptionsTranslationPage {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .borderRadius(SECTION_CARD_RADIUS)
           .clip(true)
-          .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+          .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
         }
 
         ListItem() {
           Button(this.testing ? $r('app.string.yt_ai_translate_testing') : $r('app.string.yt_ai_translate_test'))
             .width('100%')
-            .height(46)
-            .fontSize(15)
-            .backgroundColor(this.themePrimary)
-            .fontColor(Color.White)
-            .borderRadius(14)
+            .height(44)
+            .fontSize($r('sys.float.Body_L'))
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .borderRadius(22)
             .enabled(!this.testing)
+            .hoverEffect(HoverEffect.Highlight)
             .onClick(() => { this.runTest(); })
         }
         .padding({ top: 8 })

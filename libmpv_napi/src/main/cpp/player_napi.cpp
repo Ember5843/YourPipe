@@ -171,9 +171,21 @@ struct PlayerContext {
     mpv_handle* mpv = nullptr;
     void* window = nullptr;
     string surfaceId;
+    /** Surface ID last pushed to MPV (commandThread-owned once initialized). */
+    string appliedSurfaceId;
     string mediaUrl;
     int64_t mediaStartPositionMs = 0;
     bool pendingLoad = false;
+    /** Monotonic epoch bumped on Stop / LoadMedia; gates queued worker commands. */
+    atomic_uint64_t mediaEpoch {0};
+    /** True between LoadMedia(non-empty) and Stop()/LoadMedia("")/DestroyMpv(). */
+    atomic_bool hasActiveMedia {false};
+    /** Tracks app-requested "vid" property (default "auto") so surface detach can force vid=no without losing audio-only intent. */
+    string userVidSetting = "auto";
+    /** Last "vid" value applied to MPV on commandThread. */
+    string appliedVidSetting = "auto";
+    /** True when surface detach forced vid=no on an active media session; restored on next attach/load. */
+    bool surfaceDetachedVid = false;
     atomic_int32_t state {kStateStopped};
     atomic_int32_t mediaStatus {kStatusNoMedia};
     atomic_int64_t lastPositionMs {0};
@@ -415,7 +427,7 @@ string SerializeSeekableRanges(const mpv_node* node)
 
 void UpdateStatusFromObservedProperties(PlayerContext& ctx)
 {
-    if (ctx.mediaUrl.empty()) {
+    if (!ctx.hasActiveMedia.load()) {
         ctx.state.store(kStateStopped);
         ctx.mediaStatus.store(kStatusNoMedia);
         return;
@@ -860,7 +872,7 @@ void StartEventLoop(PlayerContext& ctx)
                     SetMediaStatus(ctx, kStatusInvalid, "end-file-error");
                     ctx.state.store(kStateStopped);
                 } else if (end->reason == MPV_END_FILE_REASON_STOP || end->reason == MPV_END_FILE_REASON_QUIT) {
-                    SetMediaStatus(ctx, ctx.mediaUrl.empty() ? kStatusNoMedia : kStatusUnloaded, "end-file-stop");
+                    SetMediaStatus(ctx, !ctx.hasActiveMedia.load() ? kStatusNoMedia : kStatusUnloaded, "end-file-stop");
                     ctx.state.store(kStateStopped);
                 }
                 PushStatusEvent(ctx, true);
@@ -918,6 +930,22 @@ void RunMpvCommand(PlayerContext& ctx, const vector<string>& args, const char* a
     LogMpvError(action, Mpv().command(ctx.mpv, rawArgs.data()));
 }
 
+void RunMpvCommandSync(PlayerContext& ctx, const vector<string>& args, const char* action)
+{
+    if (!ctx.mpv) {
+        return;
+    }
+
+    vector<const char*> rawArgs;
+    rawArgs.reserve(args.size() + 1);
+    for (const auto& arg : args) {
+        rawArgs.push_back(arg.c_str());
+    }
+    rawArgs.push_back(nullptr);
+
+    LogMpvError(action, Mpv().command(ctx.mpv, rawArgs.data()));
+}
+
 }  // namespace
 namespace {
 
@@ -958,88 +986,84 @@ void SetMpvStringProperty(PlayerContext& ctx, const char* property, const string
     LogMpvError(action, Mpv().set_property_string(ctx.mpv, property, value.c_str()));
 }
 
-// Push the current XComponent surface size to mpv's OHOS VO.
-//
-// The project's AVPlayer uses an inline XComponent (no libraryname, no
-// setXComponentSurfaceRect pinning) sized by .aspectRatio(); when it grows
-// (e.g. entering fullscreen) the surface buffer geometry does NOT change in
-// lock-step, and the rebuilt libmpv.so (GPU-only render path) no longer
-// auto-detects the growth via VOCTRL_CHECK_EVENTS — its ohos_control returns
-// VO_NOTIMPL for everything. So without explicitly pushing the new WxH here,
-// the VO keeps rendering at the initial (small) geometry and the video lands
-// pinned to the top-left corner of the now-larger surface.
-//
-// We set the run-time property "ohos-surface-size" (the property twin of the
-// ohos_surface_size m_geometry option, parallel to android_surface_size).
-// vo_ohos_surface_size() gives this option priority over GET_BUFFER_GEOMETRY,
-// so the VO picks it up on the next reconfig/resize tick and reconfigures the
-// Vulkan swapchain to the new dimensions. This mirrors how the official
-// Android embedding keeps mpv in sync with SurfaceView layout changes.
-void ApplySurfaceSize(PlayerContext& ctx)
+void SetMpvStringPropertySync(PlayerContext& ctx, const char* property, const string& value, const char* action)
 {
-    if (!ctx.mpv || ctx.surfaceWidth <= 0 || ctx.surfaceHeight <= 0) {
+    if (!ctx.mpv) {
+        return;
+    }
+    if (ctx.initialized) {
+        LogMpvError(action, Mpv().set_property_string(ctx.mpv, property, value.c_str()));
+    } else {
+        LogMpvError(action, Mpv().set_option_string(ctx.mpv, property, value.c_str()));
+    }
+}
+
+void ApplySurfaceSizeWithDims(PlayerContext& ctx, int32_t width, int32_t height, bool sync)
+{
+    if (!ctx.mpv || width <= 0 || height <= 0) {
         return;
     }
     char buf[32];
-    snprintf(buf, sizeof(buf), "%dx%d", ctx.surfaceWidth, ctx.surfaceHeight);
+    snprintf(buf, sizeof(buf), "%dx%d", width, height);
     if (ctx.initialized) {
-        SetMpvStringProperty(ctx, "ohos-surface-size", buf, "ApplySurfaceSize set ohos-surface-size");
+        if (sync) {
+            SetMpvStringPropertySync(ctx, "ohos-surface-size", buf, "ApplySurfaceSizeSync set ohos-surface-size");
+        } else {
+            SetMpvStringProperty(ctx, "ohos-surface-size", buf, "ApplySurfaceSize set ohos-surface-size");
+        }
     } else {
         LogMpvError("ApplySurfaceSize set ohos-surface-size option",
                     Mpv().set_option_string(ctx.mpv, "ohos-surface-size", buf));
     }
     OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv",
-                 "ApplySurfaceSize: %{public}dx%{public}d -> %{public}s",
-                 ctx.surfaceWidth, ctx.surfaceHeight, buf);
+                 "ApplySurfaceSize: %{public}dx%{public}d -> %{public}s (sync=%{public}d)",
+                 width, height, buf, sync ? 1 : 0);
 }
 
-void ApplyWindowOption(PlayerContext& ctx)
+void ApplySurfaceSize(PlayerContext& ctx)
+{
+    ApplySurfaceSizeWithDims(ctx, ctx.surfaceWidth, ctx.surfaceHeight, false);
+}
+
+void ApplyWindowOptionWithSurface(PlayerContext& ctx, const string& surfaceId, bool sync)
 {
     if (!ctx.mpv) {
         return;
     }
-    // wid protocol with the vendored mpv fork (video/out/ohos_common.c
-    // vo_ohos_init): wid < 2^40 is treated as an OHNativeWindow* pointer and
-    // used directly; wid >= 2^40 is treated as an XComponent surfaceId and
-    // resolved through OH_NativeWindow_CreateNativeWindowFromSurfaceId().
-    // The surfaceId route can produce an EGL_BAD_MATCH surface on HarmonyOS 6
-    // devices (black video while audio keeps playing), so prefer the real
-    // native window pointer captured by OnSurfaceCreated/OnSurfaceChanged.
-    //
-    // Ordering safety: during PiP restore a brand-new XComponent hands us a
-    // fresh surfaceId while ctx.window may still reference the previous
-    // (dying) surface. Only trust the pointer when OH_NativeWindow_GetSurfaceId
-    // proves it belongs to the current surfaceId; otherwise fall back to the
-    // surfaceId route. Also guard the pointer magnitude: values >= 2^40 would
-    // be misrouted as surfaceIds by the mpv-side heuristic.
     string wid;
     const char* widSource = "surfaceId";
-    // DORMANT: 产品渲染走 entry 内联 XComponent + surfaceId；启用条件：entry 切换到 MpvPlayerView/libraryname 路径
-    // (ctx.window is only ever set by the libraryname-driven native surface
-    // callbacks below; on the product path it stays nullptr and widSource is
-    // always "surfaceId".)
-    if (ctx.window != nullptr && !ctx.surfaceId.empty() && ctx.surfaceId != "0"
+    if (ctx.window != nullptr && !surfaceId.empty() && surfaceId != "0"
         && (uintptr_t)ctx.window < (1ULL << 40)) {
         uint64_t windowSurfaceId = 0;
         if (OH_NativeWindow_GetSurfaceId((OHNativeWindow*)ctx.window, &windowSurfaceId) == 0
-            && std::to_string(windowSurfaceId) == ctx.surfaceId) {
+            && std::to_string(windowSurfaceId) == surfaceId) {
             wid = std::to_string((uint64_t)(uintptr_t)ctx.window);
             widSource = "native-window-ptr";
         }
     }
     if (wid.empty()) {
-        if (ctx.surfaceId.empty() || ctx.surfaceId == "0") {
+        if (surfaceId.empty() || surfaceId == "0") {
             return;
         }
-        wid = ctx.surfaceId;
+        wid = surfaceId;
     }
     if (ctx.initialized) {
-        SetMpvStringProperty(ctx, "wid", wid, "set surface id wid property");
+        if (sync) {
+            SetMpvStringPropertySync(ctx, "wid", wid, "set surface id wid property sync");
+        } else {
+            SetMpvStringProperty(ctx, "wid", wid, "set surface id wid property");
+        }
     } else {
         LogMpvError("set surface id wid option", Mpv().set_option_string(ctx.mpv, "wid", wid.c_str()));
     }
-    OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv", "wid=%{public}s source=%{public}s",
-                 wid.c_str(), widSource);
+    ctx.appliedSurfaceId = surfaceId;
+    OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv", "wid=%{public}s source=%{public}s sync=%{public}d",
+                 wid.c_str(), widSource, sync ? 1 : 0);
+}
+
+void ApplyWindowOption(PlayerContext& ctx)
+{
+    ApplyWindowOptionWithSurface(ctx, ctx.surfaceId, false);
 }
 
 bool EnsureMpv(PlayerContext& ctx)
@@ -1210,7 +1234,13 @@ bool EnsureMpv(PlayerContext& ctx)
 
 void DestroyMpv(PlayerContext& ctx)
 {
+    ctx.mediaEpoch.fetch_add(1);
+    ctx.hasActiveMedia.store(false);
     ctx.pendingLoad = false;
+    ctx.mediaUrl.clear();
+    ctx.appliedSurfaceId.clear();
+    ctx.appliedVidSetting = "auto";
+    ctx.surfaceDetachedVid = false;
     ctx.commandLoopRunning = false;
     {
         const scoped_lock lock(ctx.commandMutex);
@@ -1237,7 +1267,14 @@ void SetPause(PlayerContext& ctx, bool pause)
     // the command is asynchronous and may not have taken effect yet. The observed
     // "pause" property updates ctx.paused/ctx.state and emits the callback only
     // after MPV confirms the actual value.
-    PostCommand(ctx, [pause](PlayerContext& workerCtx) {
+    const uint64_t epoch = ctx.mediaEpoch.load();
+    PostCommand(ctx, [pause, epoch](PlayerContext& workerCtx) {
+        if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch) {
+            return;
+        }
+        if (!workerCtx.hasActiveMedia.load() && !workerCtx.initialized) {
+            return;
+        }
         if (!EnsureMpv(workerCtx)) {
             return;
         }
@@ -1247,7 +1284,7 @@ void SetPause(PlayerContext& ctx, bool pause)
 
 int32_t BuildMediaStatus(PlayerContext& ctx)
 {
-    return ctx.mediaUrl.empty() ? kStatusNoMedia : ctx.mediaStatus.load();
+    return !ctx.hasActiveMedia.load() ? kStatusNoMedia : ctx.mediaStatus.load();
 }
 
 // OHOS DocumentPicker / "open from other apps" hand back a "file://docs/..."
@@ -1290,6 +1327,7 @@ vector<string> BuildLoadFileCommand(const string& url, int64_t startPositionMs)
 void LoadMedia(PlayerContext& ctx, const string& rawUrl, int64_t startPositionMs = 0)
 {
     const string url = ResolveMediaUri(rawUrl);
+    const uint64_t epoch = ctx.mediaEpoch.fetch_add(1) + 1;
     ctx.mediaUrl = url;
     ctx.mediaStartPositionMs = max<int64_t>(0, startPositionMs);
     ctx.pendingLoad = false;
@@ -1297,17 +1335,20 @@ void LoadMedia(PlayerContext& ctx, const string& rawUrl, int64_t startPositionMs
     ctx.lastDurationMs.store(0);
     ctx.lastBufferedMs.store(0);
     if (url.empty()) {
+        ctx.hasActiveMedia.store(false);
         ctx.state.store(kStateStopped);
         SetMediaStatus(ctx, kStatusNoMedia, "load-empty");
         PostCommand(ctx, [](PlayerContext& workerCtx) {
-            if (!EnsureMpv(workerCtx)) {
+            if (workerCtx.released.load() || !workerCtx.mpv || !workerCtx.initialized) {
                 return;
             }
-            RunMpvCommand(workerCtx, {"stop"}, "stop");
+            RunMpvCommandSync(workerCtx, {"stop"}, "stop");
+            workerCtx.appliedSurfaceId.clear();
         });
         return;
     }
 
+    ctx.hasActiveMedia.store(true);
     if (ctx.surfaceId.empty() || ctx.surfaceId == "0") {
         ctx.pendingLoad = true;
         SetMediaStatus(ctx, kStatusLoading | kStatusBuffering | kStatusStalled, "load-pending-surface");
@@ -1316,9 +1357,33 @@ void LoadMedia(PlayerContext& ctx, const string& rawUrl, int64_t startPositionMs
 
     SetMediaStatus(ctx, kStatusLoading | kStatusBuffering | kStatusStalled, "loadfile-start");
     const int64_t requestedStartMs = ctx.mediaStartPositionMs;
-    PostCommand(ctx, [url, requestedStartMs](PlayerContext& workerCtx) {
+    const string targetSurfaceId = ctx.surfaceId;
+    const int32_t targetW = ctx.surfaceWidth;
+    const int32_t targetH = ctx.surfaceHeight;
+    const string desiredVid = ctx.userVidSetting;
+    PostCommand(ctx, [url, requestedStartMs, epoch, targetSurfaceId, targetW, targetH, desiredVid](PlayerContext& workerCtx) {
+        if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch) {
+            return;
+        }
         if (!EnsureMpv(workerCtx)) {
             return;
+        }
+        if (workerCtx.mediaEpoch.load() != epoch) {
+            return;
+        }
+        // Apply current wid & surface geometry synchronously BEFORE loadfile opens the VO.
+        // After a Stop() or surface change while idle, appliedSurfaceId was cleared so this
+        // guarantees loadfile binds directly to the live surface without any async wid race.
+        if (workerCtx.appliedSurfaceId != targetSurfaceId) {
+            ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
+        }
+        if (targetW > 0 && targetH > 0) {
+            ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
+        }
+        if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
+            SetMpvStringPropertySync(workerCtx, "vid", desiredVid, "sync vid on load");
+            workerCtx.appliedVidSetting = desiredVid;
+            workerCtx.surfaceDetachedVid = false;
         }
         RunMpvCommand(workerCtx, BuildLoadFileCommand(url, requestedStartMs), "loadfile");
     });
@@ -1329,6 +1394,9 @@ void SetStringProperty(PlayerContext& ctx, const char* key, const string& value)
     const string property = key ? key : "";
     if (property.empty()) {
         return;
+    }
+    if (property == "vid") {
+        ctx.userVidSetting = value;
     }
     if (!ctx.initialized) {
         const scoped_lock lock(ctx.pendingPropsMutex);
@@ -1342,6 +1410,9 @@ void SetStringProperty(PlayerContext& ctx, const char* key, const string& value)
         return;
     }
     PostCommand(ctx, [property, value](PlayerContext& workerCtx) {
+        if (workerCtx.released.load()) {
+            return;
+        }
         if (!EnsureMpv(workerCtx)) {
             const scoped_lock lock(workerCtx.pendingPropsMutex);
             for (auto& kv : workerCtx.pendingProperties) {
@@ -1353,7 +1424,15 @@ void SetStringProperty(PlayerContext& ctx, const char* key, const string& value)
             workerCtx.pendingProperties.emplace_back(property, value);
             return;
         }
+        if (property == "vid" && !workerCtx.hasActiveMedia.load()) {
+            // Do not wake/re-arm VO while idle or tearing down; LoadMedia applies userVidSetting synchronously before loadfile.
+            return;
+        }
         SetMpvStringProperty(workerCtx, property.c_str(), value, property.c_str());
+        if (property == "vid") {
+            workerCtx.appliedVidSetting = value;
+            workerCtx.surfaceDetachedVid = false;
+        }
     });
 }
 
@@ -1448,9 +1527,16 @@ napi_value SetVideoSurfaceSize(napi_env env, napi_callback_info info)
         if (width > 0 && height > 0) {
             ctx.surfaceWidth = width;
             ctx.surfaceHeight = height;
-            if (ctx.initialized) {
-                PostCommand(ctx, [](PlayerContext& workerCtx) {
-                    ApplySurfaceSize(workerCtx);
+            // Only push surface size to MPV while an active media session is bound to a live surface.
+            // When idle/stopped, the cached dimensions will be applied synchronously by LoadMedia.
+            if (ctx.initialized && ctx.mpv && ctx.hasActiveMedia.load() && !ctx.surfaceId.empty()) {
+                const uint64_t epoch = ctx.mediaEpoch.load();
+                PostCommand(ctx, [width, height, epoch](PlayerContext& workerCtx) {
+                    if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch
+                        || !workerCtx.hasActiveMedia.load()) {
+                        return;
+                    }
+                    ApplySurfaceSizeWithDims(workerCtx, width, height, false);
                 });
             }
         }
@@ -1467,11 +1553,41 @@ napi_value SetVideoSurfaceId(napi_env env, napi_callback_info info)
     const auto id = ToString(env, args[0]);
     OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv", "surface id id=%{public}s surface=%{public}s",
                  id.c_str(), surfaceId.c_str());
+
+    struct DetachFence {
+        mutex m;
+        condition_variable cv;
+        bool done = false;
+    };
+    shared_ptr<DetachFence> detachFence;
+
     lockFor(id, [&](PlayerContext& ctx) {
         if (surfaceId.empty() || surfaceId == "0") {
             ctx.surfaceId.clear();
             ctx.window = nullptr;
             ctx.pendingLoad = false;
+            if (ctx.initialized && ctx.mpv) {
+                const bool detachActiveVo = ctx.hasActiveMedia.load();
+                detachFence = make_shared<DetachFence>();
+                PostCommand(ctx, [detachActiveVo, detachFence](PlayerContext& workerCtx) {
+                    if (!workerCtx.released.load() && workerCtx.mpv && workerCtx.initialized) {
+                        if (detachActiveVo && workerCtx.hasActiveMedia.load()) {
+                            // Surface is being destroyed while media is still active:
+                            // synchronously turn off video output so MPV destroys its VO
+                            // and releases the OHNativeWindow before WMS tears it down.
+                            SetMpvStringPropertySync(workerCtx, "vid", "no", "detach surface vid=no");
+                            workerCtx.appliedVidSetting = "no";
+                            workerCtx.surfaceDetachedVid = true;
+                        }
+                        workerCtx.appliedSurfaceId.clear();
+                    }
+                    {
+                        const scoped_lock lock(detachFence->m);
+                        detachFence->done = true;
+                    }
+                    detachFence->cv.notify_all();
+                });
+            }
             return;
         }
         const string previousSurfaceId = ctx.surfaceId;
@@ -1480,36 +1596,82 @@ napi_value SetVideoSurfaceId(napi_env env, napi_callback_info info)
         if (!ctx.pendingLoad || ctx.mediaUrl.empty()) {
             // Runtime surface redirect (e.g. PiP restore: a brand-new XComponent
             // hands us a fresh surfaceId while mpv is already initialized and
-            // playing). The first-load path below never runs here because
-            // pendingLoad is false once playback has started, so without this
-            // branch mpv keeps rendering to the old (gone) surface -> black.
-            //
-            // Re-push the new surfaceId into mpv's "wid" option. Our custom OHOS
-            // mpv build routes runtime "wid" changes to VOCTRL_EXTERNAL_RESIZE
-            // (vo_ohos_begin_swap + ra_vk_ctx_recreate_surface) to swap the
-            // VkSurfaceKHR & swapchain in place without tearing down the VO,
-            // decoder, or audio chain, and without issuing a destructive seek.
-            if (surfaceChanged && ctx.initialized && ctx.mpv) {
+            // actively playing). NEVER trigger a lightweight wid hot-swap while
+            // mpv is idle or stopping — pushing wid concurrently with stop/VO
+            // teardown races with OHNativeWindow destruction and causes UAF.
+            if (surfaceChanged && ctx.initialized && ctx.mpv
+                && ctx.hasActiveMedia.load() && !ctx.mediaUrl.empty()) {
                 OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv",
                              "surface redirect old=%{public}s new=%{public}s (lightweight swap)",
                              previousSurfaceId.c_str(), surfaceId.c_str());
-                PostCommand(ctx, [](PlayerContext& workerCtx) {
-                    ApplyWindowOption(workerCtx);
+                const uint64_t epoch = ctx.mediaEpoch.load();
+                const string targetSurfaceId = surfaceId;
+                const int32_t targetW = ctx.surfaceWidth;
+                const int32_t targetH = ctx.surfaceHeight;
+                const string desiredVid = ctx.userVidSetting;
+                PostCommand(ctx, [epoch, targetSurfaceId, targetW, targetH, desiredVid](PlayerContext& workerCtx) {
+                    if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch
+                        || !workerCtx.hasActiveMedia.load()) {
+                        return;
+                    }
+                    ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
+                    if (targetW > 0 && targetH > 0) {
+                        ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
+                    }
+                    if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
+                        SetMpvStringPropertySync(workerCtx, "vid", desiredVid, "restore vid on surface redirect");
+                        workerCtx.appliedVidSetting = desiredVid;
+                        workerCtx.surfaceDetachedVid = false;
+                    }
                 });
             }
             return;
         }
         const string url = ctx.mediaUrl;
         const int64_t requestedStartMs = ctx.mediaStartPositionMs;
+        const uint64_t epoch = ctx.mediaEpoch.load();
+        const string targetSurfaceId = surfaceId;
+        const int32_t targetW = ctx.surfaceWidth;
+        const int32_t targetH = ctx.surfaceHeight;
+        const string desiredVid = ctx.userVidSetting;
         SetMediaStatus(ctx, kStatusLoading | kStatusBuffering | kStatusStalled, "load-pending-start");
         ctx.pendingLoad = false;
-        PostCommand(ctx, [url, requestedStartMs](PlayerContext& workerCtx) {
-            if (EnsureMpv(workerCtx)) {
-                ApplyWindowOption(workerCtx);
-                RunMpvCommand(workerCtx, BuildLoadFileCommand(url, requestedStartMs), "loadfile");
+        PostCommand(ctx, [url, requestedStartMs, epoch, targetSurfaceId, targetW, targetH, desiredVid](PlayerContext& workerCtx) {
+            if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch) {
+                return;
             }
+            if (!EnsureMpv(workerCtx)) {
+                return;
+            }
+            if (workerCtx.mediaEpoch.load() != epoch) {
+                return;
+            }
+            if (workerCtx.appliedSurfaceId != targetSurfaceId) {
+                ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
+            }
+            if (targetW > 0 && targetH > 0) {
+                ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
+            }
+            if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
+                SetMpvStringPropertySync(workerCtx, "vid", desiredVid, "restore vid on pending load");
+                workerCtx.appliedVidSetting = desiredVid;
+                workerCtx.surfaceDetachedVid = false;
+            }
+            RunMpvCommand(workerCtx, BuildLoadFileCommand(url, requestedStartMs), "loadfile");
         });
     });
+
+    // Wait outside gMutex for any preceding synchronous Stop() or vid=no on commandThread
+    // to finish tearing down the old VO before ArkUI destroys the OHNativeWindow.
+    // Bounded to 150ms so a stalled stream can never trigger AppFreeze.
+    if (detachFence) {
+        unique_lock<mutex> lock(detachFence->m);
+        if (!detachFence->cv.wait_for(lock, chrono::milliseconds(150),
+                                      [&detachFence]() { return detachFence->done; })) {
+            OH_LOG_Print(LOG_APP, LOG_WARN, 0xFF00, "mpv",
+                         "surface detach fence timed out after 150ms id=%{public}s", id.c_str());
+        }
+    }
     return Undefined(env);
 }
 
@@ -1578,11 +1740,25 @@ napi_value Stop(napi_env env, napi_callback_info info)
     size_t argc = 1; napi_value args[1];
     napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
     lockFor(ToString(env, args[0]), [](PlayerContext& ctx) {
+        ctx.mediaEpoch.fetch_add(1);
+        ctx.hasActiveMedia.store(false);
+        ctx.mediaUrl.clear();
+        ctx.pendingLoad = false;
+        ctx.mediaStartPositionMs = 0;
+        ctx.state.store(kStateStopped);
+        SetMediaStatus(ctx, kStatusNoMedia, "stop");
+        if (!ctx.mpv || !ctx.initialized) {
+            return;
+        }
         PostCommand(ctx, [](PlayerContext& workerCtx) {
-            if (!EnsureMpv(workerCtx)) {
+            if (workerCtx.released.load() || !workerCtx.mpv || !workerCtx.initialized) {
                 return;
             }
-            RunMpvCommand(workerCtx, {"stop"}, "stop");
+            // Synchronous stop on commandThread guarantees MPV tears down its VO
+            // and releases the previous OHNativeWindow before any subsequent
+            // surface detach fence returns or LoadMedia binds a new surface.
+            RunMpvCommandSync(workerCtx, {"stop"}, "stop");
+            workerCtx.appliedSurfaceId.clear();
         });
     });
     return Undefined(env);
@@ -1598,9 +1774,14 @@ napi_value Prepare(napi_env env, napi_callback_info info)
     }
     lockFor(ToString(env, args[0]), [=](PlayerContext& ctx) {
         if (startPosition > 0) {
+            const uint64_t epoch = ctx.mediaEpoch.load();
             const string seconds = to_string(static_cast<double>(startPosition) / 1000.0);
             SetTransientBuffering(ctx, true, "prepare-seek-start");
-            PostCommand(ctx, [seconds](PlayerContext& workerCtx) {
+            PostCommand(ctx, [seconds, epoch](PlayerContext& workerCtx) {
+                if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch
+                    || !workerCtx.hasActiveMedia.load()) {
+                    return;
+                }
                 if (!EnsureMpv(workerCtx)) {
                     return;
                 }
@@ -1627,9 +1808,17 @@ napi_value SeekWithFlags(napi_env env, napi_callback_info info)
     }
     const string seekMode = keyframe ? "absolute+keyframes" : "absolute+exact";
     lockFor(ToString(env, args[0]), [=](PlayerContext& ctx) {
+        if (!ctx.hasActiveMedia.load()) {
+            return;
+        }
+        const uint64_t epoch = ctx.mediaEpoch.load();
         const string seconds = to_string(static_cast<double>(ms) / 1000.0);
         SetTransientBuffering(ctx, true, "seek-flags-command-start");
-        PostCommand(ctx, [seconds, seekMode](PlayerContext& workerCtx) {
+        PostCommand(ctx, [seconds, seekMode, epoch](PlayerContext& workerCtx) {
+            if (workerCtx.released.load() || workerCtx.mediaEpoch.load() != epoch
+                || !workerCtx.hasActiveMedia.load()) {
+                return;
+            }
             if (!EnsureMpv(workerCtx)) {
                 return;
             }
@@ -1998,20 +2187,28 @@ napi_value AbortAllStreams(napi_env env, napi_callback_info /*info*/)
     return Undefined(env);
 }
 
+napi_value ResetStreamErrors(napi_env env, napi_callback_info /*info*/)
+{
+    yp_stream::MpvStreamBridge::Instance().ResetErrorState();
+    return Undefined(env);
+}
+
 napi_value GetStreamMetrics(napi_env env, napi_callback_info /*info*/)
 {
     const yp_stream::StreamMetrics m = yp_stream::MpvStreamBridge::Instance().SnapshotMetrics();
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
-    napi_value vSpeed = nullptr, vBytes = nullptr, vRetry = nullptr, vHttp = nullptr;
+    napi_value vSpeed = nullptr, vBytes = nullptr, vRetry = nullptr, vHttp = nullptr, vErr = nullptr;
     napi_create_int64(env, m.networkSpeedBps, &vSpeed);
     napi_create_int64(env, m.totalBytesRead, &vBytes);
     napi_create_int32(env, m.retryCount, &vRetry);
     napi_create_int32(env, m.lastHttpStatus, &vHttp);
+    napi_create_int32(env, m.errorCategory, &vErr);
     napi_set_named_property(env, obj, "networkSpeedBps", vSpeed);
     napi_set_named_property(env, obj, "totalBytesRead", vBytes);
     napi_set_named_property(env, obj, "retryCount", vRetry);
     napi_set_named_property(env, obj, "lastHttpStatus", vHttp);
+    napi_set_named_property(env, obj, "errorCategory", vErr);
     return obj;
 }
 
@@ -2081,6 +2278,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"unregisterStream", nullptr, UnregisterStream, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"updateStreamProxy", nullptr, UpdateStreamProxy, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"abortAllStreams", nullptr, AbortAllStreams, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resetStreamErrors", nullptr, ResetStreamErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getStreamMetrics", nullptr, GetStreamMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
 

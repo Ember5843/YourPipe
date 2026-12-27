@@ -131,6 +131,8 @@ export struct MediaVideoFeed {
    */
   private entryAnimKeys: Set<string> = new Set();
   private entryAnimDone: Set<string> = new Set();
+  /** 全量重载动画代数：顶部重载时递增，使 LazyForEach 生成新键触发首屏条目入场动画 */
+  private reloadAnimEpoch: number = 0;
   // ── DeArrow 标题回填（仅在实验性功能开启时工作）──
   private enrichGeneration: number = 0;
   private enrichProcessed: Set<string> = new Set();
@@ -143,7 +145,7 @@ export struct MediaVideoFeed {
   private aiFlagSampleLogged: boolean = false;
   private feedListener: DataChangeListener = {
     onDataReloaded: () => {
-      this.armEntryAnim();
+      this.armEntryAnim(true);
       this.onFeedDataChanged();
     },
     onDataAdd: (_index: number) => {
@@ -172,7 +174,7 @@ export struct MediaVideoFeed {
     },
     onDatasetChange: (operations: DataOperation[]) => {
       if (operations.some((op: DataOperation) => op.type === DataOperationType.RELOAD)) {
-        this.armEntryAnim();
+        this.armEntryAnim(true);
       }
       this.onFeedDataChanged();
     }
@@ -200,20 +202,29 @@ export struct MediaVideoFeed {
 
   /**
    * 布防入场动画：以当前数据源首屏条目（上限 24 条，覆盖任意布局一屏）为白名单。
-   * 仅在列表位于顶部时布防（初始加载、下拉刷新、回顶重置）；
-   * 滑动中途的全量重载（订阅后台合并、登录态回落重取等）不布防——
-   * 重建条目全部直出，杜绝滚动中/回滚时的边缘弹出重播。
-   * entryAnimDone 跨 reload 持久：播过入场动画的 key 终身不再重播。
+   * 仅在列表位于顶部或从空态首次填充时布防（初始加载、下拉刷新、分类切换、重新搜索）；
+   * 滑动中途的非空重载不布防——重建条目全部直出，杜绝滚动中/回滚时的边缘弹出重播。
+   * 全量重载时清空 entryAnimDone 并递增 reloadAnimEpoch，使新填充的首屏条目播一次入场动画。
    */
-  private armEntryAnim(): void {
-    if (!this.isScrolledToTop()) {
+  private armEntryAnim(isFullReload: boolean = false): void {
+    const total: number = this.dataSource.totalCount();
+    if (total === 0) {
+      this.entryAnimKeys = new Set<string>();
+      this.entryAnimDone.clear();
+      return;
+    }
+    if (!this.lastFeedEmpty && !this.isScrolledToTop()) {
       this.entryAnimKeys = new Set<string>();
       return;
     }
+    if (isFullReload) {
+      this.entryAnimDone.clear();
+      this.reloadAnimEpoch += 1;
+    }
     const keys: string[] = [];
-    const count: number = Math.min(this.dataSource.totalCount(), 24);
+    const count: number = Math.min(total, 24);
     for (let i = 0; i < count; i++) {
-      const key: string = this.itemKey(this.dataSource.getData(i), i);
+      const key: string = this.feedItemRenderKey(this.dataSource.getData(i), i);
       if (!this.entryAnimDone.has(key)) {
         keys.push(key);
       }
@@ -223,6 +234,11 @@ export struct MediaVideoFeed {
     if (this.entryAnimDone.size > 2000) {
       this.entryAnimDone.clear();
     }
+  }
+
+  /** LazyForEach 渲染键：叠加全量重载代数，确保顶部重载时新填充条目重新触发入场转场 */
+  private feedItemRenderKey(item: Object, index: number): string {
+    return `${this.reloadAnimEpoch}_${this.itemKey(item, index)}`;
   }
 
   /** 列表是否停在顶部：scroller 未挂载/读数失败时按顶部处理（初始加载场景） */
@@ -241,7 +257,7 @@ export struct MediaVideoFeed {
 
   /** 条目转场：白名单内且未播过 → 一次性插入方向缩放淡入；否则直出（null） */
   private entryTransitionOf(item: Object, index: number): TransitionEffect | null {
-    const key: string = this.itemKey(item, index);
+    const key: string = this.feedItemRenderKey(item, index);
     if (!this.entryAnimKeys.has(key) || this.entryAnimDone.has(key)) {
       return null;
     }
@@ -589,34 +605,95 @@ export struct MediaVideoFeed {
     }
   }
 
+  private activeFeedPadding(): Padding | undefined {
+    return (this.params.layoutPreference === 'grid' || this.params.listColumns > 1)
+      ? this.params.gridContentPadding
+      : (this.params.listContentPadding ?? this.params.gridContentPadding);
+  }
+
+  /** clipContent === false 时为 StateArea 补齐与内容流一致的顶部安全区/标题栏避让。 */
+  private stateAreaTopPadding(): Padding {
+    if (this.params.clipContent !== false) {
+      return {};
+    }
+    const activePadding: Padding | undefined = this.activeFeedPadding();
+    if (activePadding && activePadding.top !== undefined) {
+      return { top: activePadding.top };
+    }
+    return {};
+  }
+
+  /** StateArea 内 header 的内边距：与 GridFeed / ListFeed 实际左右/顶部对齐，避免加载前后跳动。 */
+  private stateAreaHeaderPadding(): Padding {
+    const activePadding: Padding | undefined = this.activeFeedPadding();
+    const padLeft: number = typeof activePadding?.left === 'number' ? activePadding.left : 0;
+    const padRight: number = typeof activePadding?.right === 'number' ? activePadding.right : 0;
+    const bleed: number = this.params.headerHorizontalBleed > 0 ? this.params.headerHorizontalBleed : 0;
+    const result: Padding = {
+      left: Math.max(0, padLeft - bleed),
+      right: Math.max(0, padRight - bleed)
+    };
+    if (this.params.clipContent !== false && activePadding && activePadding.top !== undefined) {
+      result.top = activePadding.top;
+    }
+    return result;
+  }
+
   @Builder
-  StateArea(kind: string) {
+  StateArea() {
     if (this.params.stateScrollable) {
       Scroll() {
         Column() {
-          if (kind === 'loading') {
+          if (this.params.hasHeader) {
+            Column() {
+              this.headerBuilder()
+            }
+            .width('100%')
+            .padding(this.stateAreaHeaderPadding())
+          }
+          if (this.params.isLoading) {
             this.loadingBuilder()
-          } else if (kind === 'error') {
+          } else if (resolveResourceStr(this.params.errorMessage).length > 0) {
             this.errorBuilder()
           } else {
             this.emptyBuilder()
           }
         }
         .width('100%')
+        .padding(this.stateAreaTopPadding())
         .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
       .layoutWeight(1)
       .align(Alignment.Top)
+      .clip(this.params.clipContent ?? true)
       .scrollBar(BarState.Off)
     } else {
-      if (kind === 'loading') {
-        this.loadingBuilder()
-      } else if (kind === 'error') {
-        this.errorBuilder()
-      } else {
-        this.emptyBuilder()
+      Column() {
+        if (this.params.hasHeader) {
+          Column() {
+            this.headerBuilder()
+          }
+          .width('100%')
+          .padding(this.stateAreaHeaderPadding())
+        }
+        Column() {
+          if (this.params.isLoading) {
+            this.loadingBuilder()
+          } else if (resolveResourceStr(this.params.errorMessage).length > 0) {
+            this.errorBuilder()
+          } else {
+            this.emptyBuilder()
+          }
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Center)
       }
+      .width('100%')
+      .layoutWeight(1)
+      .padding(this.stateAreaTopPadding())
+      .clip(this.params.clipContent ?? true)
     }
   }
 
@@ -670,7 +747,7 @@ export struct MediaVideoFeed {
           }
           .transition(this.entryTransitionOf(item, index))
         }
-      }, (item: Object, index: number) => this.itemKey(item, index))
+      }, (item: Object, index: number) => this.feedItemRenderKey(item, index))
       if (this.feedItemCount() > 0 && resolveResourceStr(this.params.errorMessage).length > 0) {
         GridItem() { this.PageErrorFooter() }.columnStart(0).columnEnd(this.gridColumnCount() - 1)
       } else if (this.params.isLoadingMore) {
@@ -720,7 +797,7 @@ export struct MediaVideoFeed {
           this.itemBuilder({ item: item, index: index })
         }
         .transition(this.entryTransitionOf(item, index))
-      }, (item: Object, index: number) => this.itemKey(item, index))
+      }, (item: Object, index: number) => this.feedItemRenderKey(item, index))
       if (this.feedItemCount() > 0 && resolveResourceStr(this.params.errorMessage).length > 0) {
         ListItem() { this.PageErrorFooter() }
       } else if (this.params.isLoadingMore) {
@@ -757,12 +834,8 @@ export struct MediaVideoFeed {
 
   build() {
     Column() {
-      if (this.params.isLoading) {
-        this.StateArea('loading')
-      } else if (this.feedItemCount() === 0 && resolveResourceStr(this.params.errorMessage).length > 0) {
-        this.StateArea('error')
-      } else if (this.feedItemCount() === 0) {
-        this.StateArea('empty')
+      if (this.params.isLoading || this.feedItemCount() === 0) {
+        this.StateArea()
       } else if (this.params.layoutPreference === 'grid' || this.params.listColumns > 1) {
         this.GridFeed()
       } else {

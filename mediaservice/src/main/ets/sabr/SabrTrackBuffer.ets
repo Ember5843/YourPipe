@@ -66,8 +66,6 @@ export class SabrTrackBuffer {
    * doPump captures the generation and drops stale results after every await.
    */
   private pumpGeneration: number = 0;
-  /** Stop free-pump after protected no-media until session backoff clears. */
-  private stalledProtected: boolean = false;
   private emptyPumpStreak: number = 0;
   /** After cold seek, media is placed from this virtual file offset. */
   private mediaBaseByte: number = 0;
@@ -194,6 +192,8 @@ export class SabrTrackBuffer {
       }
       try {
         const segment = await this.lease.session.fetchSegment(request);
+        // Media arrived: the current token works — fresh attestation budget.
+        sabrSessionStore.noteMediaDelivered(this.lease);
         if (initSegment) {
           if (keepFullInit) {
             Logger.info(TAG, `offline full init itag=${this.getItag()} bytes=${segment.data.length}`);
@@ -213,19 +213,34 @@ export class SabrTrackBuffer {
         if (this.lease.session.isBeyondEnd(request)) {
           return undefined;
         }
+        // PipePipe SabrRequestCoordinator: "attestation required" is terminal
+        // for the session — this layer decides whether a token from a NEW
+        // minter is worth another attempt (bounded, reset on media).
+        if (e instanceof SabrProtocolException && e.kind === 'attestation_required') {
+          const recovered = await sabrSessionStore.recoverAttestation(this.lease);
+          if (!recovered) {
+            throw e instanceof Error ? e : new Error(String(e));
+          }
+          // The retry does not burn the transient budget below.
+          attempt--;
+          continue;
+        }
         const transient = e instanceof SabrProtocolException
           && (e.kind === 'protection' || e.kind === 'no_media' || e.kind === 'network');
         if (!transient || attempt >= 3) {
           throw e instanceof Error ? e : new Error(String(e));
         }
-        const waitMs = Math.max(250, this.lease.session.getBackoffRemainingMs());
-        // Bound the sleep by the remaining call budget — the server backoff
-        // deadline itself stays untouched (session-owned), we only cap how
-        // long THIS read waits; the next loop iteration throws the timeout.
-        const boundedWaitMs = Math.min(waitMs, Math.max(0, budgetDeadline - Date.now()));
-        Logger.warn(TAG, `wait transient itag=${this.getItag()} seq=${sequenceNumber} `
-          + `attempt=${attempt + 1} waitMs=${boundedWaitMs}`);
-        await sleepMs(boundedWaitMs);
+        // Do NOT sleep out the server backoff here: YoutubeSabrSession is the
+        // single backoff owner and already honors the deadline before its next
+        // POST. Sleeping here too double-counted the same server cooldown
+        // (5s wait in session + 5s wait in the track retry loop).
+        const remainingBudgetMs = Math.max(0, budgetDeadline - Date.now());
+        const waitMs = Math.min(250, remainingBudgetMs);
+        Logger.warn(TAG, `retry transient itag=${this.getItag()} seq=${sequenceNumber} `
+          + `attempt=${attempt + 1} waitMs=${waitMs} serverBackoffOwner=session`);
+        if (waitMs > 0) {
+          await sleepMs(waitMs);
+        }
       }
     }
     return undefined;
@@ -383,9 +398,7 @@ export class SabrTrackBuffer {
     // than sparse placement at huge offsets.
     this.mediaBaseByte = initLen;
     this.mediaBaseMs = targetMs;
-    this.stalledProtected = false;
     this.emptyPumpStreak = 0;
-    this.backoffUntilClearedAllowRetry();
     for (let i = 0; i < 8; i++) {
       const before = this.mediaBySeq.size;
       await this.pumpMore();
@@ -393,21 +406,10 @@ export class SabrTrackBuffer {
         this.emptyPumpStreak = 0;
         continue;
       }
-      if (this.stalledProtected && this.lease.session.isInBackoff()) {
-        break;
-      }
       if (this.emptyPumpStreak >= 2) {
         break;
       }
     }
-  }
-
-  private backoffUntilClearedAllowRetry(): void {
-    // Drop the sticky stall so a seek may POST again. Session-level server backoff
-    // survives the seek (prepareSeek no longer clears it); pumpOnce still honors it,
-    // and the pump loop above stops while session.isInBackoff().
-    this.stalledProtected = false;
-    this.emptyPumpStreak = 0;
   }
 
   /** 分段紧凑排列的基址：init 之后（mediaBaseByte 已设置时用它）。 */
@@ -495,21 +497,12 @@ export class SabrTrackBuffer {
   private async ensureBytes(needEnd: number): Promise<void> {
     let guard = 0;
     while (this.extentEnd() < needEnd && !this.fullyBuffered && guard < 32) {
-      // After server backoff expires, always allow another attempt (don't stick forever).
-      if (this.stalledProtected && !this.lease.session.isInBackoff()) {
-        this.stalledProtected = false;
-        this.emptyPumpStreak = 0;
-      }
-      if (this.stalledProtected && this.lease.session.isInBackoff()) {
-        break;
-      }
       guard++;
       const before = this.extentEnd();
       await this.pumpMore();
       if (this.extentEnd() <= before) {
         this.emptyPumpStreak++;
-        // One empty is enough while protected; otherwise allow a couple.
-        if (this.stalledProtected || this.emptyPumpStreak >= 2) {
+        if (this.emptyPumpStreak >= 2) {
           break;
         }
       } else {
@@ -543,11 +536,6 @@ export class SabrTrackBuffer {
     const synced = this.syncFromSessionCache(itag, gen);
     if (synced > 0) {
       this.emptyPumpStreak = 0;
-      this.stalledProtected = false;
-      return;
-    }
-
-    if (this.stalledProtected && this.lease.session.isInBackoff()) {
       return;
     }
 
@@ -564,27 +552,34 @@ export class SabrTrackBuffer {
           return;
         }
         this.ingestMedia(seg, gen);
-        this.stalledProtected = false;
         this.emptyPumpStreak = 0;
+        sabrSessionStore.noteMediaDelivered(this.lease);
         return;
       } catch (e) {
-        if (e instanceof SabrProtocolException
-          && (e.kind === 'protection' || e.kind === 'no_media')) {
-          this.stalledProtected = true;
-          Logger.warn(TAG, `fetch next seq=${next} stalled (no free-pump): ${e}`);
+        if (e instanceof SabrProtocolException && e.kind === 'attestation_required') {
+          // Terminal for the session: let the store decide whether a token
+          // from a new minter is worth another attempt. A free pump here would
+          // only hit the same refusal.
+          const recovered = await sabrSessionStore.recoverAttestation(this.lease);
+          if (!recovered) {
+            throw e instanceof Error ? e : new Error(String(e));
+          }
           return;
         }
+        // A no-media / transient answer is NOT a stop signal: the session owns
+        // the pacing and still honors the server backoff inside pumpOnce, so
+        // fall through to one free pump.
         Logger.warn(TAG, `fetch next seq=${next} failed, free pump once: ${e}`);
       }
     }
 
-    if (this.stalledProtected) {
-      return;
-    }
     const decoded = await this.lease.session.pumpOnce();
     if (gen !== this.pumpGeneration) {
       Logger.debug(TAG, `drop stale free-pump itag=${itag} gen=${gen}→${this.pumpGeneration}`);
       return;
+    }
+    if (decoded.segmentCount > 0) {
+      sabrSessionStore.noteMediaDelivered(this.lease);
     }
     let got = 0;
     for (const seg of decoded.segments) {
@@ -605,9 +600,8 @@ export class SabrTrackBuffer {
       }
     }
     got += this.syncFromSessionCache(itag, gen);
-    if (got === 0 && decoded.isProtectionBoundaryNoMediaResponse()) {
-      this.stalledProtected = true;
-      Logger.warn(TAG, `free pump protected no-media, stall itag=${itag}`);
+    if (got === 0) {
+      this.emptyPumpStreak++;
     }
   }
 
@@ -702,7 +696,6 @@ export class SabrTrackBuffer {
     this.lastServedEnd = 0;
     this.totalKnownBytes = this.init ? this.init.getLength() : 0;
     this.fullyBuffered = false;
-    this.stalledProtected = false;
     this.emptyPumpStreak = 0;
     this.mediaBaseMs = Math.max(0, targetMs);
     this.mediaBaseByte = this.init ? this.init.getLength() : 0;

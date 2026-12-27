@@ -17,6 +17,8 @@ struct SharedStreamCounters {
     std::atomic<int64_t> totalBytesRead{0};
     std::atomic<int32_t> retryCount{0};
     std::atomic<int32_t> lastHttpStatus{0};
+    /** StreamErrorCategory of the last fatal stream failure (reset on load). */
+    std::atomic<int32_t> errorCategory{0};
 };
 
 /**

@@ -1,3 +1,4 @@
+import { ConfigurationConstant } from '@kit.AbilityKit';
 import { AppLog } from '../../common/AppLog';
 import { sharePlainText } from '../../common/utils/ShareUtil';
 import { TITLE_BAR_HEIGHT } from '../../common/components/MediaCardTokens';
@@ -7,6 +8,9 @@ import { FeedServiceProvider } from '../../common/FeedServiceProvider';
 import { SearchPlaylistItem } from 'youtube_core';
 import { VideoItem } from 'youtube_core';
 import { UIConfig } from '../../common/AppState';
+import { DEFAULT_THEME_PRIMARY, ThemeColorUtil } from '../../common/ThemeColorUtil';
+import { MaterialUtil } from '../../common/utils/MaterialUtil';
+import { CoverAmbientColorService, CoverAmbientPalette } from '../../common/utils/CoverAmbientColorService';
 import { StoredLocalQueue } from '../../common/PlaylistModel';
 
 import { SubscriptionFeedService } from '../../features/subscription/SubscriptionFeedService';
@@ -24,7 +28,8 @@ const logger = AppLog.getInstance('PlaylistDetailPage');
 
 @Component
 export struct PlaylistDetailPage {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
+  @StorageProp('currentColorMode') currentColorMode: number = ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET;
   @Prop playlist: SearchPlaylistItem;
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @Consume('safeAreaTop') safeAreaTop: number = 0;
@@ -39,6 +44,8 @@ export struct PlaylistDetailPage {
   @State isLoadingMore: boolean = false;
   @State errorMessage: string = '';
   @State totalCountText: string = '';
+  @State private coverAmbientPrimary: string = '';
+  @State private coverAmbientSecondary: string = '';
 
   private rssFallbackService: SubscriptionFeedService = new SubscriptionFeedService();
   private scrollerForScroll: Scroller = new Scroller();
@@ -50,6 +57,34 @@ export struct PlaylistDetailPage {
 
   aboutToAppear() {
     this.loadPlaylistVideos();
+    this.loadCoverAmbientColor();
+  }
+
+  private loadCoverAmbientColor(): void {
+    const coverUrl = (this.playlist.coverUrl || '').trim();
+    if (!coverUrl) {
+      return;
+    }
+    const key = `pl_${(this.playlist.playlistId || '').trim() || coverUrl}`;
+    const generation = this.requestGeneration;
+    const service = CoverAmbientColorService.getInstance();
+    const cached = service.getCached(key);
+    if (cached) {
+      this.coverAmbientPrimary = cached.primaryHex;
+      this.coverAmbientSecondary = cached.secondaryHex;
+      return;
+    }
+    service.extract(key, coverUrl).then((palette: CoverAmbientPalette | null) => {
+      if (generation !== this.requestGeneration || !palette) {
+        return;
+      }
+      this.coverAmbientPrimary = palette.primaryHex;
+      this.coverAmbientSecondary = palette.secondaryHex;
+    }).catch(() => undefined);
+  }
+
+  private isDarkMode(): boolean {
+    return this.currentColorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
   }
 
   aboutToDisappear() {
@@ -220,6 +255,7 @@ export struct PlaylistDetailPage {
           placeholderColor: this.playlist.thumbnailColor || '',
           widthVp: 96,
           heightVp: 96,
+          useCoverBackdrop: true,
           borderRadiusVp: 8
         })
 
@@ -267,11 +303,19 @@ export struct PlaylistDetailPage {
         .alignItems(HorizontalAlign.Start)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
+      .padding({ left: 16, right: 16, top: this.safeAreaTop + TITLE_BAR_HEIGHT + 12, bottom: 12 })
       .alignItems(VerticalAlign.Top)
     }
     .width('100%')
     .backgroundColor($r('app.color.yourtube_bg_surface'))
+    .linearGradient(this.uiConfig.coverAmbientGlowEnabled && this.coverAmbientPrimary.length > 0 ? {
+      direction: GradientDirection.Bottom,
+      colors: [
+        [ThemeColorUtil.withAlpha(this.coverAmbientPrimary, this.isDarkMode() ? '6E' : '40'), 0.0],
+        [ThemeColorUtil.withAlpha(this.coverAmbientSecondary || this.coverAmbientPrimary, this.isDarkMode() ? '2E' : '18'), 0.65],
+        ['#00000000', 1.0]
+      ]
+    } : undefined)
   }
 
   @LocalBuilder
@@ -353,8 +397,6 @@ export struct PlaylistDetailPage {
       Stack({ alignContent: Alignment.Top }) {
         Scroll(this.scrollerForScroll) {
           Column() {
-            // 顶部内容退避区域：避让状态栏 + 标题栏（与主页一致）
-            Row().width('100%').height(this.safeAreaTop + TITLE_BAR_HEIGHT)
             this.PlaylistInfoSection()
             this.PlaylistVideos()
           }
@@ -378,7 +420,9 @@ export struct PlaylistDetailPage {
       onBack: () => {
         this.actionHub.closePage();
       },
+      immersiveHero: true,
       immersiveShadow: true,
+      materialEffect: MaterialUtil.getSystemMaterialEffect(),
       avoidLayoutSafeArea: true,
       menus: this.isLocal() ? [] : [
         buildTitleMenu($r('sys.symbol.share'), $r('app.string.yt_action_share'), () => {
@@ -387,6 +431,7 @@ export struct PlaylistDetailPage {
       ]
     }))
     .bindToScrollable([this.scrollerForScroll])
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       this.actionHub.closePage();
       return true;

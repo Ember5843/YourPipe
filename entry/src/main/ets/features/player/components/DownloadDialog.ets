@@ -247,8 +247,8 @@ export struct DownloadDialog {
                   this.updateEstimatedSize();
                 })
               Text($r('app.string.yt_download_subtitle_only_hint'))
-                .fontSize(11)
-                .fontColor($r('app.color.yourtube_text_hint'))
+                .fontSize($r('sys.float.Body_S'))
+                .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
                 .margin({ top: 4 })
             }
@@ -268,8 +268,8 @@ export struct DownloadDialog {
                 }
               )
               Text($r('app.string.yt_download_progressive_hint'))
-                .fontSize(11)
-                .fontColor($r('app.color.yourtube_text_hint'))
+                .fontSize($r('sys.float.Body_S'))
+                .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
                 .margin({ top: 4 })
             }
@@ -289,8 +289,8 @@ export struct DownloadDialog {
                 }
               )
               Text($r('app.string.yt_download_hls_hint'))
-                .fontSize(11)
-                .fontColor($r('app.color.yourtube_text_hint'))
+                .fontSize($r('sys.float.Body_S'))
+                .fontColor($r('sys.color.font_secondary'))
                 .width('100%')
                 .margin({ top: 4 })
             }
@@ -384,8 +384,8 @@ export struct DownloadDialog {
             Text(this.selectedMode === DownloadMode.SABR_TRACKS
               ? $r('app.string.yt_download_sabr_hint')
               : $r('app.string.yt_download_dash_hint'))
-              .fontSize(11)
-              .fontColor($r('app.color.yourtube_text_hint'))
+              .fontSize($r('sys.float.Body_S'))
+              .fontColor($r('sys.color.font_secondary'))
               .width('100%')
               .margin({ top: 4 })
           }
@@ -429,8 +429,8 @@ export struct DownloadDialog {
                 Text(this.embedSubtitle
                   ? $r('app.string.yt_download_subtitle_embed_hint')
                   : $r('app.string.yt_download_subtitle_sidecar_hint'))
-                  .fontSize(11)
-                  .fontColor($r('app.color.yourtube_text_hint'))
+                  .fontSize($r('sys.float.Body_S'))
+                  .fontColor($r('sys.color.font_secondary'))
                   .width('100%')
                   .margin({ top: 4 })
               }
@@ -496,9 +496,9 @@ export struct DownloadDialog {
   @Builder
   SectionHeader(title: ResourceStr) {
     Text(title)
-      .fontSize(14)
-      .fontWeight(FontWeight.Bold)
-      .fontColor(this.themePrimary)
+      .fontSize($r('sys.float.Subtitle_S'))
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('sys.color.font_secondary'))
       .width('100%')
       .margin({ top: 12, bottom: 8 })
   }

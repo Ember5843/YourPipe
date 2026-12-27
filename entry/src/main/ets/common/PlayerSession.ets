@@ -2,7 +2,7 @@ import { AppLog } from './AppLog';
 import { PlaybackRestoreGuard } from './PlaybackRestoreGuard';import { AppDataEpoch } from './AppDataEpoch';
 import { AbilityConstant, common } from '@kit.AbilityKit';
 import { AvPlayerController, VideoData, PlayerState, StateChangeListener, LocalMediaProxy, SubtitleTrack } from 'mediaservice';
-import { VideoInfo, VideoItem } from 'youtube_core';
+import { VideoInfo, VideoItem, buildAutoTranslatedTrack } from 'youtube_core';
 import { YouTubePlayResult, YouTubePlayService } from '../features/player/YouTubePlayService';
 // [DISABLED] P3：import { AsrLiveCaptionService } from '../features/player/asr/AsrLiveCaptionService';
 import { PlayQueueManager, QueueSourceType } from '../features/player/PlayQueueManager';
@@ -91,6 +91,7 @@ export class PlayerSession {
   private _submittedVideoId: string = '';
 
   private _cachedVideoSource: VideoData | null = null;
+  private _currentAuthContextKey: string = '';
   private _lastPlayError: ErrorInfo | null = null;
   private _cachedChannelProfiles: Map<string, CachedChannelProfile> = new Map();
   private _activeExtrasVideoId: string = '';
@@ -108,7 +109,10 @@ export class PlayerSession {
   private _isPiPActive: boolean = false;
   private _pipHandoffPending: boolean = false;
   private _pipRestoring: boolean = false;
-  private _explicitPageCloseHandled: boolean = false;
+  /** 仅音频后台浏览迷你栏模式（与画中画严格互斥；退出播放页时保留活音频会话） */
+  private _isMiniBarActive: boolean = false;
+  /** Session ID that was explicitly closed by user/navigation; prevents stale page revive without leaking across sessions. */
+  private _explicitClosedSessionId: number = -1;
   /** 播放链路已被拆除（release/closeForNavigation/forceReset 的 resetSession 链路）：
    *  在 beginPrepare 武装新播放之前，队列驱动的切换（自动连播/分页续播）必须拒绝，
    *  否则用户退出后会把新视频拉起到已销毁的页面之外（悬空播放器）。 */
@@ -223,7 +227,8 @@ export class PlayerSession {
    * from Settings, independent queue lifecycle) while reusing the warm native MPV engine.
    */
   startNewSession(options: NewSessionOptions): number {
-    this._explicitPageCloseHandled = false;
+    this._explicitClosedSessionId = -1;
+    this.exitMiniBarMode();
     this.saveWatchHistory();
     this.stopWatchSaveTimer();
     this._sessionId += 1;
@@ -311,6 +316,11 @@ export class PlayerSession {
     return this._cachedVideoSource;
   }
 
+  /** Auth context capsule key captured by the extraction that produced the current source. */
+  getCurrentAuthContextKey(): string {
+    return this._currentAuthContextKey;
+  }
+
   set cachedVideoSource(source: VideoData | null) {
     this._cachedVideoSource = source;
   }
@@ -350,7 +360,34 @@ export class PlayerSession {
     return this._pipRestoring;
   }
 
+  get isMiniBarActive(): boolean {
+    return this._isMiniBarActive;
+  }
+
+  enterMiniBarMode(): void {
+    if (!this._isAudioOnlyMode || this._isPiPActive || this._pipHandoffPending || this._pipRestoring) {
+      logger.warn(`${TAG} enterMiniBarMode rejected audioOnly=${this._isAudioOnlyMode} pip=${this._isPiPActive}`);
+      return;
+    }
+    if (!this._isMiniBarActive) {
+      this._isMiniBarActive = true;
+      AppStorage.setOrCreate('isMiniBarActive', true);
+      logger.info(`${TAG} isMiniBarActive=true`);
+    }
+  }
+
+  exitMiniBarMode(): void {
+    if (this._isMiniBarActive) {
+      this._isMiniBarActive = false;
+      AppStorage.setOrCreate('isMiniBarActive', false);
+      logger.info(`${TAG} isMiniBarActive=false`);
+    } else {
+      AppStorage.setOrCreate('isMiniBarActive', false);
+    }
+  }
+
   beginPipHandoff(): void {
+    this.exitMiniBarMode();
     this._pipHandoffPending = true;
     AppStorage.setOrCreate('isPipHandoffPending', true);
     this.syncPipPlaceholderVisibility();
@@ -381,13 +418,13 @@ export class PlayerSession {
   }
 
   /**
-   * True while PiP owns media across page tear-down: enter handoff, active PiP,
-   * or restore until the replacement PlayerPage finishes attach.
-   * Must stay true through old-page aboutToDisappear during restore, or
-   * closeForNavigation()/release() clears ADHOC queue and kills the engine.
+   * True while PiP or audio-only miniBar owns media across page tear-down:
+   * enter handoff, active PiP, restore, or active miniBar until PlayerPage
+   * finishes re-attaching. Must stay true through old-page aboutToDisappear,
+   * or closeForNavigation()/release() clears ADHOC queue and kills the engine.
    */
   shouldRetainMediaOnPageDisappear(): boolean {
-    return this._pipHandoffPending || this._isPiPActive || this._pipRestoring;
+    return this._pipHandoffPending || this._isPiPActive || this._pipRestoring || this._isMiniBarActive;
   }
 
   /**
@@ -398,13 +435,28 @@ export class PlayerSession {
     return this._isPiPActive && !this._pipHandoffPending && !this._pipRestoring;
   }
 
-  consumeExplicitPageCloseHandled(): boolean {
-    const handled = this._explicitPageCloseHandled;
-    this._explicitPageCloseHandled = false;
-    return handled;
+  isExplicitlyClosedFor(boundSessionId: number = 0): boolean {
+    if (this._explicitClosedSessionId <= 0) {
+      return false;
+    }
+    return boundSessionId <= 0 || this._explicitClosedSessionId === boundSessionId;
+  }
+
+  consumeExplicitPageCloseHandled(boundSessionId: number = 0): boolean {
+    if (this._explicitClosedSessionId <= 0) {
+      return false;
+    }
+    if (boundSessionId > 0 && this._explicitClosedSessionId !== boundSessionId) {
+      return false;
+    }
+    this._explicitClosedSessionId = -1;
+    return true;
   }
 
   setPiPActive(active: boolean): void {
+    if (active) {
+      this.exitMiniBarMode();
+    }
     if (this._isPiPActive !== active) {
       this._isPiPActive = active;
       AppStorage.setOrCreate('isPiPActive', active);
@@ -519,6 +571,9 @@ export class PlayerSession {
    * 不处理 PiP autoStart（由 PlayerPage 根据 isAudioOnlyMode 守卫）。
    */
   setAudioOnlyMode(enabled: boolean): void {
+    if (!enabled) {
+      this.exitMiniBarMode();
+    }
     if (this._isAudioOnlyMode === enabled) {
       return;
     }
@@ -766,8 +821,8 @@ export class PlayerSession {
     };
     this._controller.subscribeEnded(this.onPlaybackEnded);
     // 同 URL 快速重试耗尽后的升级:重新提取新鲜流 URL 原地重载当前条目
-    this._controller.onRetryWithFreshStreams = (resumePosSec: number) => {
-      this.retryCurrentWithFreshStreams(resumePosSec);
+    this._controller.onRetryWithFreshStreams = (resumePosSec: number, immediate?: boolean) => {
+      this.retryCurrentWithFreshStreams(resumePosSec, immediate === true);
     };
     // 真正开播后重置失败重试预算
     this._controller.subscribePlaybackState((state) => {
@@ -847,7 +902,7 @@ export class PlayerSession {
    * 有界:同一 videoId 最多 MAX_FAILURE_RETRIES 次,退避 1/2/4/8/16s;
    * 预算耗尽走 _lastPlayError 错误通道,仍不跳下一首。
    */
-  private retryCurrentWithFreshStreams(resumePosSec: number): void {
+  private retryCurrentWithFreshStreams(resumePosSec: number, immediate: boolean = false): void {
     const video = this._currentVideo;
     const videoId = video?.videoId || '';
     if (!video || videoId.length === 0) {
@@ -872,11 +927,13 @@ export class PlayerSession {
     }
     this._failureRetryInFlight = true;
     const attempt = this._failureRetryCount++;
-    const delayMs = this.FAILURE_RETRY_BACKOFF_MS[Math.min(attempt, this.FAILURE_RETRY_BACKOFF_MS.length - 1)];
+    const delayMs = immediate
+      ? 0
+      : this.FAILURE_RETRY_BACKOFF_MS[Math.min(attempt, this.FAILURE_RETRY_BACKOFF_MS.length - 1)];
     const sessionId = this._sessionId;
     const generation = this._playGeneration;
     logger.warn(`${TAG} fresh-stream retry #${attempt + 1}/${this.MAX_FAILURE_RETRIES} `
-      + `session=${sessionId} video=${videoId} resume=${resumePosSec.toFixed(2)}s delay=${delayMs}ms`);
+      + `session=${sessionId} video=${videoId} resume=${resumePosSec.toFixed(2)}s delay=${delayMs}ms immediate=${immediate}`);
     setTimeout(async () => {
       if (!this.isPlayContextCurrent(sessionId, generation, videoId)) {
         logger.info(`${TAG} fresh-stream retry discarded: session changed video=${videoId}`);
@@ -1216,6 +1273,7 @@ export class PlayerSession {
     this._controller.setPlaybackSpeed(this._sessionConfig.vodPlaybackSpeed);
     this._submittedVideoId = videoId;
     this._lastAutoAdvanceFromVideoId = '';
+    this._currentAuthContextKey = '';
     this._cachedVideoSource = videoSource;
     this.notifyPlaybackSourceChanged(videoSource, 'local-source-ready');
     this.startWatchSaveTimer();
@@ -1300,6 +1358,10 @@ export class PlayerSession {
             video.durationText || ''
           );
         }
+        const extractedThumb = result.videoInfo.thumbnails && result.videoInfo.thumbnails.length > 0
+          ? normalizeUrl(result.videoInfo.thumbnails[result.videoInfo.thumbnails.length - 1].url)
+          : '';
+        const resolvedThumbnailUrl = video.thumbnailUrl || extractedThumb || getFallbackThumbnailUrl(videoId);
         const videoSource: VideoData = {
           name: this._defaultSource.name,
           // 展示元数据直接以播放中的条目为准：tv_downgraded 等 client 的
@@ -1329,7 +1391,7 @@ export class PlayerSession {
           isLive: result.videoInfo.isLive || false, isLiveReplay: result.videoInfo.isLiveReplay || false,
           hlsUrl: result.videoInfo.hlsUrl,
           dashMpdUrl: result.videoInfo.dashMpdUrl,
-          thumbnailUrl: video.thumbnailUrl || '',
+          thumbnailUrl: resolvedThumbnailUrl,
           videoId: videoId,
           viewCount: result.videoInfo.viewCount || 0,
           publishDate: result.videoInfo.publishDate || '',
@@ -1337,6 +1399,7 @@ export class PlayerSession {
         };
 
         this._defaultSource = videoSource;
+        this._currentAuthContextKey = result.videoInfo.authContextKey || '';
         this._lastPlayError = null;
         this._watchVideoId = videoId;
         const resumeSec: number = this._pendingResumeSec >= 0
@@ -1402,8 +1465,15 @@ export class PlayerSession {
     }
   }
 
-  /** 将轨道编码为持久化偏好键：`lang|manual` / `lang|auto`。 */
+  /**
+   * 将轨道编码为持久化偏好键：
+   * - 自动翻译虚拟轨统一编码为 `auto_translated`（随当前翻译目标语言动态解析，切语言后不留旧语言悬空偏好）；
+   * - 原生轨编码为 `lang|manual` / `lang|auto`。
+   */
   static formatSubtitleTrackKey(track: SubtitleTrack): string {
+    if (track.isAutoTranslated) {
+      return 'auto_translated';
+    }
     const code = (track.languageCode || '').trim();
     if (code.length === 0) {
       return '';
@@ -1546,6 +1616,21 @@ export class PlayerSession {
       return -1;
     }
 
+    if (preferred === 'auto_translated') {
+      const target = TranslationService.subtitleTargetLanguage();
+      if (target.length > 0) {
+        const matched = this.matchTrackFourTier(tracks, target, false, excludeIndex);
+        if (matched >= 0) {
+          return matched;
+        }
+      }
+      for (let i = 0; i < tracks.length; i++) {
+        if (i === excludeIndex) continue;
+        if (tracks[i].isAutoTranslated) return i;
+      }
+      return -1;
+    }
+
     let targetLang = preferred;
     let preferAuto = false;
     const pipeIdx = preferred.indexOf('|');
@@ -1625,7 +1710,19 @@ export class PlayerSession {
       const match = tracks[primaryIdx];
       logger.info(`${TAG} auto-select subtitle idx=${primaryIdx} lang=${match.languageCode} auto=${match.isAutoGenerated} (preferred=${preferred}) video=${source.videoId}`);
       this._controller.switchSubtitle(match.url);
-      this.autoSelectSecondarySubtitle(source, primaryIdx);
+      // 错峰 350ms 再拉双语副字幕，避免起播瞬间并发发出两条 /api/timedtext 请求触发 429 限流。
+      const sessionId = this._sessionId;
+      const generation = this._playGeneration;
+      const expectedVideoId = source.videoId || '';
+      setTimeout(() => {
+        if (this._sessionId !== sessionId || this._playGeneration !== generation) {
+          return;
+        }
+        if (expectedVideoId.length > 0 && (this._defaultSource.videoId || '') !== expectedVideoId) {
+          return;
+        }
+        this.autoSelectSecondarySubtitle(source, primaryIdx);
+      }, 350);
     }
   }
 
@@ -1732,6 +1829,59 @@ export class PlayerSession {
   /** 立即按当前播放位置与最新偏移量重绘覆盖层主/副字幕（暂停态也即时生效）。 */
   refreshSubtitleOverlay(): void {
     this._controller.refreshSubtitleOverlay();
+  }
+
+  /**
+   * 当用户在设置中修改「字幕翻译目标语言 / 内容翻译语言 / 应用语言」时，
+   * 按新目标语言重建当前会话的 tlang 自动翻译虚拟轨，消除旧语言的悬空选中项。
+   */
+  refreshAutoTranslatedSubtitleTracks(): void {
+    if (this._isLocalMode || this._defaultSource.isLive) {
+      return;
+    }
+    const currentTracks = this._controller.vm.subtitleTracks;
+    if (!currentTracks || currentTracks.length === 0) {
+      return;
+    }
+    const nativeTracks = currentTracks.filter((t: SubtitleTrack): boolean => !t.isAutoTranslated);
+    if (nativeTracks.length === 0) {
+      return;
+    }
+    const targetLang = TranslationService.subtitleTargetLanguage();
+    const translated = buildAutoTranslatedTrack(nativeTracks, targetLang);
+    const nextTracks = translated ? nativeTracks.concat([translated]) : nativeTracks.slice();
+    this._defaultSource.subtitleTracks = nextTracks;
+    if (this._cachedVideoSource) {
+      this._cachedVideoSource.subtitleTracks = nextTracks;
+    }
+
+    const prevPrimaryUrl = this._controller.vm.currentSubtitleUrl;
+    let replacementPrimaryUrl = '';
+    if (prevPrimaryUrl.length > 0 && !nextTracks.some((t: SubtitleTrack): boolean => t.url === prevPrimaryUrl)) {
+      let nextIdx = this.findBestSubtitleTrackIndex(nextTracks, 'auto_translated', this._defaultSource, -1);
+      if (nextIdx < 0) {
+        nextIdx = this.findBestSubtitleTrackIndex(nextTracks, 'original', this._defaultSource, -1);
+      }
+      if (nextIdx >= 0) {
+        replacementPrimaryUrl = nextTracks[nextIdx].url;
+      }
+    }
+
+    const resolvedPrimaryIdx = replacementPrimaryUrl.length > 0
+      ? nextTracks.findIndex((t: SubtitleTrack): boolean => t.url === replacementPrimaryUrl)
+      : nextTracks.findIndex((t: SubtitleTrack): boolean => t.url === prevPrimaryUrl);
+    let replacementSecIdx = -1;
+    const prevSecUrl = this._controller.vm.secondarySubtitleUrl;
+    if (prevSecUrl.length > 0 && !nextTracks.some((t: SubtitleTrack): boolean => t.url === prevSecUrl)) {
+      const pb = this.getPlaybackConfig();
+      const secPref = pb.secondarySubtitleTrack.trim();
+      if (secPref.length > 0) {
+        replacementSecIdx = this.findBestSubtitleTrackIndex(nextTracks, secPref, this._defaultSource, resolvedPrimaryIdx);
+      }
+    }
+
+    this._controller.replaceSubtitleTracks(nextTracks, replacementPrimaryUrl, replacementSecIdx);
+    logger.info(`${TAG} refreshed auto-translated subtitle tracks target=${targetLang} count=${nextTracks.length}`);
   }
 
   private formatStatCount(count: number | undefined): string {
@@ -1904,29 +2054,42 @@ export class PlayerSession {
   // ──── 生命周期 ────
 
   /**
-   * @param force explicit user exits (back key / page close button) pass true:
+   * @param force explicit user exits (back key / page close button / PiP close) pass true:
    *   the PiP retain guard exists only to protect passive page tear-down during
    *   system PiP restore/handoff; a deliberate exit must always tear down media,
    *   otherwise the page pops while playback continues invisibly (dangling player).
+   * @param fromPipStop true when invoked from PiPManager's own ABOUT_TO_STOP / STOPPED
+   *   close callback so release() does not re-entrantly call onStopPiP().
    */
-  release(force: boolean = false): void {
+  release(force: boolean = false, fromPipStop: boolean = false): void {
     if (this._controller.playerState === PlayerState.RELEASED) return;
-    if (this._controller.playerState === PlayerState.IDLE && !this._currentVideo && !this._preparePromise) {
-      this._explicitPageCloseHandled = true;
-      AppStorage.setOrCreate('playerLoading', false);
-      return;
-    }
     // Safety: never tear down media/queue while PiP restore/handoff owns the page.
     if (!force && this.shouldRetainMediaOnPageDisappear()) {
       logger.warn(`${TAG} release() ignored during PiP handoff/restore`);
       return;
     }
-    logger.info(`${TAG} release() called`);
+    const closingSessionId = this._sessionId;
+    const hasPendingWork = this._currentVideo !== null
+      || this._preparePromise !== null
+      || this._prepareInFlight
+      || this._prepareVideoId.length > 0
+      || this._activePlayPromise !== null
+      || this._submittedVideoId.length > 0
+      || this._isPiPActive
+      || this._pipHandoffPending
+      || this._pipRestoring
+      || this._isMiniBarActive;
+    if (!force && this._controller.playerState === PlayerState.IDLE && !hasPendingWork) {
+      this._explicitClosedSessionId = closingSessionId;
+      AppStorage.setOrCreate('playerLoading', false);
+      return;
+    }
+    logger.info(`${TAG} release() called force=${force} fromPipStop=${fromPipStop} closingSession=${closingSessionId}`);
     // 用户明确拆掉播放：系统备份里可能还留着更早的现场，必须落标记让恢复忽略它。
     PlaybackRestoreGuard.markExplicitStop('release');
     SponsorBlockSkipper.getInstance().onPlaybackStopped();
-    // 若画中画激活，先停止 PiP（释放播放器前关闭悬浮窗）
-    if ((this._isPiPActive || (force && this._pipHandoffPending)) && this.onStopPiP) {
+    // 若画中画激活且并非由 PiP 自身关闭回调触发，先停止 PiP（释放播放器前关闭悬浮窗）
+    if (!fromPipStop && (this._isPiPActive || (force && this._pipHandoffPending)) && this.onStopPiP) {
       const stopTask = this.onStopPiP().catch((e: Error) => {
         logger.warn(`${TAG} stopPiP on release failed: ${e.message}`);
       });
@@ -1938,6 +2101,7 @@ export class PlayerSession {
       });
       this.setPiPActive(false);
     }
+    this.exitMiniBarMode();
     this.clearAudioOnlyMode();
     this.cancelSleepTimer();
     this.saveWatchHistory();
@@ -1946,7 +2110,7 @@ export class PlayerSession {
     this.resetSession(false, true);
     this._sessionConfig = this.createSessionConfigFromSettings(false);
     AppStorage.setOrCreate('autoPlayQueue', this._sessionConfig.autoPlayNext);
-    this._explicitPageCloseHandled = true;
+    this._explicitClosedSessionId = closingSessionId;
     AppStorage.setOrCreate('playerLoading', false);
     // Closing a session destroys its independent queue completely (ADHOC, REMOTE, and LOCAL).
     PlayQueueManager.getInstance().resetForSession(this._sessionId);
@@ -1969,9 +2133,11 @@ export class PlayerSession {
       logger.warn(`${TAG} closeForNavigation() ignored during PiP handoff/restore`);
       return;
     }
-    logger.info(`${TAG} closeForNavigation() called`);
+    const closingSessionId = this._sessionId;
+    logger.info(`${TAG} closeForNavigation() called closingSession=${closingSessionId}`);
     PlaybackRestoreGuard.markExplicitStop('close-for-navigation');
     SponsorBlockSkipper.getInstance().onPlaybackStopped();
+    this.exitMiniBarMode();
     this.clearAudioOnlyMode();
     this.cancelSleepTimer();
     this.saveWatchHistory();
@@ -1980,6 +2146,7 @@ export class PlayerSession {
     this.resetSession(false, true);
     this._sessionConfig = this.createSessionConfigFromSettings(false);
     AppStorage.setOrCreate('autoPlayQueue', this._sessionConfig.autoPlayNext);
+    this._explicitClosedSessionId = closingSessionId;
     PlayQueueManager.getInstance().resetForSession(this._sessionId);
     AppStorage.setOrCreate('playerLoading', false);
   }
@@ -1991,7 +2158,7 @@ export class PlayerSession {
    */
   forceReset(): void {
     logger.info(`${TAG} forceReset() called`);
-    this._explicitPageCloseHandled = false;
+    this._explicitClosedSessionId = -1;
     this.saveWatchHistory();
     this.stopWatchSaveTimer();
     this.resetSession(false, false);
@@ -2035,6 +2202,7 @@ export class PlayerSession {
     this._failureRetryVideoId = '';
     this._forceRefreshNextPrepare = false;
     this._cachedVideoSource = null;
+    this._currentAuthContextKey = '';
     this._lastPlayError = null;
     this._activeExtrasVideoId = '';
     this._cachedChannelProfiles.clear();
@@ -2049,6 +2217,7 @@ export class PlayerSession {
       AppStorage.setOrCreate('showPipPlaceholder', false);
     }
     if (!keepAudioOnly) {
+      this.exitMiniBarMode();
       this.clearAudioOnlyMode();
     }
     this.clearLocalMode();

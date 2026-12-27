@@ -31,6 +31,7 @@ export class SettingsRuntime {
     if (context) {
       ColorModeManager.applyPersistedMode(context);
       PlayerSession.getInstance().controller.applyAudioPreferences();
+      PlayerSession.getInstance().refreshAutoTranslatedSubtitleTracks();
       PlayerSession.getInstance().refreshSubtitleOverlay();
     }
     AuthStateHelper.refresh();

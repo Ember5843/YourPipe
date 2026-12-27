@@ -33,6 +33,7 @@ export {
   ReCaptchaChallengeException,
   SignInConfirmNotBotException,
   StreamDeobfuscationException,
+  PoTokenUnavailableError,
   YoutubeMusicPremiumContentException
 } from './src/main/ets/extractor/YouTubeExceptions';
 export { CommentItem, CommentResponse } from './src/main/ets/extractor/CommentItem';
@@ -62,6 +63,14 @@ export {
   isRecoverableIntegrityIssues
 } from './src/main/ets/extractor/sabr/SabrResponseDecoder';
 export { SessionIdentityManager, SessionPoTokenHook } from './src/main/ets/extractor/identity/SessionIdentityManager';
+export {
+  SabrAuthContext,
+  currentSabrAuthContext,
+  currentSabrAuthContextKey,
+  sabrAuthContextKey,
+  captureCurrentPlaybackAuthSnapshot,
+  isGuestAuthContextKey
+} from './src/main/ets/extractor/identity/SabrAuthContext';
 
 // ── cipher ──
 export { YoutubeJavaScriptPlayerManager } from './src/main/ets/extractor/cipher/YoutubeJavaScriptPlayerManager';
@@ -95,7 +104,13 @@ export { socks5Bridge, Socks5BridgeFailureListener, Socks5BridgePortChangeListen
 export { AuthAccountStatus, AuthStage } from './src/main/ets/auth/AuthModels';
 export { AuthSessionManager, AuthBackupState, AUTH_STORAGE_NAME } from './src/main/ets/auth/AuthSessionManager';
 export { CookieAuthCredential } from './src/main/ets/auth/CookieAuthCredential';
-export { AuthExpiredError, isAuthRejectionResponse } from './src/main/ets/auth/AuthExpiredError';
+export { AuthExpiredError, AuthContextStaleError, isAuthRejectionResponse } from './src/main/ets/auth/AuthExpiredError';
+export { PlaybackAuthSnapshot } from './src/main/ets/auth/PlaybackAuthSnapshot';
+export {
+  registerPlaybackAuthSnapshot,
+  getPlaybackAuthSnapshot,
+  clearPlaybackAuthSnapshots
+} from './src/main/ets/auth/PlaybackAuthSnapshot';
 
 // ── service ──
 export {

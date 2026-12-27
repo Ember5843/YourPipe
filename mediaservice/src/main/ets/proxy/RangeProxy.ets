@@ -1,4 +1,4 @@
-import { StreamResource } from './SessionStore';
+import { sessionStore, SessionStreamError, StreamResource } from './SessionStore';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { http, socket } from '@kit.NetworkKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
@@ -552,6 +552,15 @@ async function sendUpstreamFailure(conn: socket.TCPSocketConnection, sessionId: 
   await sendError(conn, 502, msg);
 }
 
+function markSessionStreamError(sessionId: string, error: SessionStreamError): void {
+  if (!sessionId || !error) return;
+  const session = sessionStore.get(sessionId);
+  if (session) {
+    session.streamError = error;
+    Logger.warn(TAG, `session stream error marked session=${sessionId} kind=${error}`);
+  }
+}
+
 class TcpWriter implements rcp.WriteStream {
   private conn: socket.TCPSocketConnection;
   private headerSent: boolean = false;
@@ -659,6 +668,8 @@ interface FetchAttemptResult {
   outcome: FetchAttemptOutcome;
   error?: string;
   retryDelayMs?: number;
+  /** Last upstream failure was an expired/forbidden media URL or a proxy 407. */
+  streamError?: SessionStreamError;
 }
 
 interface UpstreamRetryHooks {
@@ -691,6 +702,7 @@ async function fetchUpstreamWithRetries(
   sessionId: string = ''
 ): Promise<void> {
   let lastError = '';
+  let lastStreamError: SessionStreamError = '';
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     let retryDelayMs: number = 0;
     try {
@@ -700,12 +712,17 @@ async function fetchUpstreamWithRetries(
         return;
       }
       if (result.outcome === 'fatal') {
+        if (result.streamError) {
+          markSessionStreamError(sessionId, result.streamError);
+        }
         return;
       }
       lastError = result.error ?? '';
       retryDelayMs = result.retryDelayMs ?? 0;
+      lastStreamError = result.streamError ?? '';
     } catch (e) {
       lastError = hooks.describeError(e as Object);
+      lastStreamError = '';
       if (!hooks.isAborted?.()) {
         Logger.warn(TAG, `serveRange attempt=${attempt} error: ${lastError} resource=${resourceId}`);
       }
@@ -731,6 +748,9 @@ async function fetchUpstreamWithRetries(
   }
   Logger.error(TAG, `serveRange failed: ${lastError} resource=${resourceId}`);
   if (!writer.hasEmittedAny()) {
+    if (lastStreamError) {
+      markSessionStreamError(sessionId, lastStreamError);
+    }
     await sendUpstreamFailure(conn, sessionId, `upstream failed: ${lastError}`);
   }
 }
@@ -862,7 +882,13 @@ export async function serveRange(
               // (对齐 PipePipe reloadPlayQueueManager / SmartTube reloadVideo 的原地重试语义)
               const retryDelayMs = 1000 * (attempt + 1);
               Logger.warn(TAG, `serveRange: upstream ${resp.statusCode} retryable, backoff=${retryDelayMs}ms attempt=${attempt} resource=${resource.id} range=${rangeSpec}`);
-              return { outcome: 'retry', error: `status=${resp.statusCode}`, retryDelayMs };
+              return { outcome: 'retry', error: `status=${resp.statusCode}`, retryDelayMs, streamError: 'url_expired' };
+            }
+            if (resp.statusCode === 407) {
+              if (!writer.hasEmittedAny()) {
+                await sendUpstreamFailure(conn, sessionId, `upstream ${resp.statusCode}`);
+              }
+              return { outcome: 'fatal', streamError: 'proxy_auth' };
             }
             if (!writer.hasEmittedAny()) {
               await sendUpstreamFailure(conn, sessionId, `upstream ${resp.statusCode}`);
@@ -943,7 +969,13 @@ export async function serveRange(
             // (对齐 PipePipe reloadPlayQueueManager / SmartTube reloadVideo 的原地重试语义)
             const retryDelayMs = 1000 * (attempt + 1);
             Logger.warn(TAG, `serveRange: upstream ${response.responseCode} retryable, backoff=${retryDelayMs}ms attempt=${attempt} resource=${resource.id} range=${rangeSpec}`);
-            return { outcome: 'retry', error: `status=${response.responseCode}`, retryDelayMs };
+            return { outcome: 'retry', error: `status=${response.responseCode}`, retryDelayMs, streamError: 'url_expired' };
+          }
+          if (response.responseCode === 407) {
+            if (!writer.hasEmittedAny()) {
+              await sendUpstreamFailure(conn, sessionId, `upstream ${response.responseCode}`);
+            }
+            return { outcome: 'fatal', streamError: 'proxy_auth' };
           }
           if (!writer.hasEmittedAny()) {
             await sendUpstreamFailure(conn, sessionId, `upstream ${response.responseCode}`);
@@ -998,11 +1030,14 @@ export async function serveRange(
         return { outcome: 'success' };
       }
       if (resp.statusCode >= 400 && resp.statusCode < 500) {
+        const streamError: SessionStreamError = resp.statusCode === 407
+          ? 'proxy_auth'
+          : ((resp.statusCode === 403 || resp.statusCode === 410) ? 'url_expired' : '');
         Logger.warn(TAG, `serveRange: upstream ${resp.statusCode} (non-retryable) resource=${resource.id} range=${rangeSpec}`);
         if (!writer.hasEmittedAny()) {
           await sendUpstreamFailure(conn, sessionId, `upstream ${resp.statusCode}`);
         }
-        return { outcome: 'fatal' };
+        return { outcome: 'fatal', streamError };
       }
       return { outcome: 'retry', error: `status=${resp.statusCode}` };
     },

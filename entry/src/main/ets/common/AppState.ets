@@ -4,6 +4,7 @@ import { ExperimentalConfig } from './experimental/ExperimentalConfig';
 import { PlaybackConfig } from './PlaybackConfig';
 import { NetworkProxyConfig } from './NetworkProxyConfig';
 import { ThemeManager } from './ThemeManager';
+import { MaterialUtil } from './utils/MaterialUtil';
 
 const logger = AppLog.getInstance('Persistence');
 
@@ -28,6 +29,10 @@ export class UIConfig {
   @Track isVibrate: boolean = true;
   @Track isAnimation: boolean = true;
   @Track animationSpeed: number = 300;
+  /** 沉浸光感档位：'adaptive'(自适应) | 'exquisite'(精美) | 'gentle'(轻柔) | 'smooth'(流畅) | 'off'(关闭)。 */
+  @Track immersiveMaterialLevel: string = 'adaptive';
+  /** 静态封面主色氛围漏光开关（播放页信息区 / 纯音频舞台 / 歌单与频道头图）。 */
+  @Track coverAmbientGlowEnabled: boolean = true;
   @Track enableLogger: boolean = false;
   @Track homeLayoutMode: string = 'list';
   /** 网格卡片密度：'compact'(+1 列) | 'auto'(随宽度阈值) | 'cozy'(-1 列)。 */
@@ -80,6 +85,10 @@ export class UIConfig {
     return 'auto';
   }
 
+  static normalizeImmersiveMaterialLevel(value: string): string {
+    return value === 'off' ? 'off' : 'adaptive';
+  }
+
   /** 密度档位 → 网格列数偏移（getVideoGridColumnCount 的第二参数）。 */
   static gridDensityOffset(density: string): number {
     if (density === 'compact') {
@@ -103,6 +112,11 @@ export class UIConfig {
     config.colorPreset = PreferencesStore.getString('cfg_colorPreset', 'default');
     config.enableLogger = PreferencesStore.getString('cfg_enableLogger', 'false') === 'true';
     config.isAnimation = PreferencesStore.getString('cfg_isAnimation', 'true') !== 'false';
+    config.immersiveMaterialLevel = UIConfig.normalizeImmersiveMaterialLevel(
+      PreferencesStore.getString('cfg_immersiveMaterialLevel', 'adaptive')
+    );
+    config.coverAmbientGlowEnabled =
+      PreferencesStore.getString('cfg_coverAmbientGlowEnabled', 'true') !== 'false';
     config.homeLayoutMode = PreferencesStore.getString('cfg_homeLayoutMode', 'list');
     config.homeGridDensity = UIConfig.normalizeHomeGridDensity(
       PreferencesStore.getString('cfg_homeGridDensity', 'auto')
@@ -164,6 +178,14 @@ export class UIConfig {
     PreferencesStore.setString('cfg_colorPreset', config.colorPreset);
     PreferencesStore.setString('cfg_enableLogger', config.enableLogger ? 'true' : 'false');
     PreferencesStore.setString('cfg_isAnimation', config.isAnimation !== false ? 'true' : 'false');
+    PreferencesStore.setString(
+      'cfg_immersiveMaterialLevel',
+      UIConfig.normalizeImmersiveMaterialLevel(config.immersiveMaterialLevel)
+    );
+    PreferencesStore.setString(
+      'cfg_coverAmbientGlowEnabled',
+      config.coverAmbientGlowEnabled !== false ? 'true' : 'false'
+    );
     PreferencesStore.setString('cfg_homeLayoutMode', config.homeLayoutMode);
     PreferencesStore.setString('cfg_homeGridDensity', UIConfig.normalizeHomeGridDensity(config.homeGridDensity));
     PreferencesStore.setString('cfg_homeFeedStyle', UIConfig.normalizeHomeFeedStyle(config.homeFeedStyle));
@@ -206,5 +228,6 @@ export class AppState {
     NetworkProxyConfig.applySystemAndProviders(networkProxyConfig)
       .catch((e: Error) => logger.warn(`apply proxy at init failed: ${e.message}`));
     ThemeManager.initFromConfig(config.colorPreset);
+    MaterialUtil.setPreferredLevel(config.immersiveMaterialLevel);
   }
 }

@@ -100,6 +100,8 @@ export interface NativeStreamMetrics {
   totalBytesRead: number;
   retryCount: number;
   lastHttpStatus: number;
+  /** StreamErrorCategory of the last fatal native stream failure: 0 none, 1 network, 2 url_expired, 3 proxy_auth, 4 source. */
+  errorCategory: number;
 }
 
 /** Register a direct HTTP range stream with MPV's native ypstream:// stream_cb bridge. */
@@ -126,6 +128,11 @@ export function updateStreamProxy(proxy: NativeStreamProxyConfig): void {
 /** Cancel all in-flight ypstream:// HTTP requests on network handover (retries cleanly on new epoch). */
 export function abortAllStreams(): void {
   nativeModule.abortAllStreams();
+}
+
+/** Clear the last fatal native stream error category before loading a new source. */
+export function resetStreamErrors(): void {
+  nativeModule.resetStreamErrors();
 }
 
 /** Aggregate live throughput and retry counters from the native ypstream:// layer. */

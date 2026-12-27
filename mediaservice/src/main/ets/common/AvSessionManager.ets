@@ -19,6 +19,23 @@ import { ContextProvider } from './ContextProvider';
 import { HttpDownloader } from 'youtube_core';
 
 const TAG = '[AvSessionManager]';
+const MAX_ARTWORK_EDGE_PX: number = 512;
+const YOUTUBE_VIDEO_ID_RE: RegExp = /^[A-Za-z0-9_-]{11}$/;
+const YOUTUBE_THUMB_TIERS: string[] = [
+  'hq720.jpg',
+  'sddefault.jpg',
+  'hqdefault.jpg',
+  'mqdefault.jpg',
+];
+
+interface PendingMetadataParams {
+  title: string;
+  artist: string;
+  duration: number;
+  thumbnailUrl?: string;
+  loadArtwork: boolean;
+  videoId?: string;
+}
 
 export class AvSessionManager {
   private static instance: AvSessionManager | undefined = undefined;
@@ -26,6 +43,15 @@ export class AvSessionManager {
   private session: avSession.AVSession | undefined = undefined;
   private currentMetadata: avSession.AVMetadata | undefined = undefined;
   private metadataGeneration: number = 0;
+  private artworkGeneration: number = 0;
+  private cachedArtworkKey: string = '';
+  private cachedArtworkPixelMap: image.PixelMap | undefined = undefined;
+  private inFlightArtworkKey: string = '';
+  private lastMetadataTitle: string = '';
+  private lastMetadataArtist: string = '';
+  private lastMetadataDuration: number = 0;
+  private lastMetadataAssetId: string = 'default';
+  private pendingMetadata: PendingMetadataParams | null = null;
   private audioSessionManager: audio.AudioSessionManager | undefined = undefined;
   private audioRoutingManager: audio.AudioRoutingManager | undefined = undefined;
   private deviceChangeHandler: ((action: audio.DeviceChangeAction) => void) | undefined = undefined;
@@ -124,6 +150,18 @@ export class AvSessionManager {
       this.registerSessionListeners();
       this.registerAudioRoutingListener();
       Logger.info(TAG, 'AVSession initialized and activated');
+      if (this.pendingMetadata) {
+        const pending = this.pendingMetadata;
+        this.pendingMetadata = null;
+        this.setMetadata(
+          pending.title,
+          pending.artist,
+          pending.duration,
+          pending.thumbnailUrl,
+          pending.loadArtwork,
+          pending.videoId
+        );
+      }
     } catch (e) {
       const err = e as BusinessError;
       Logger.error(TAG, `createAVSession failed: code=${err.code}, message=${err.message}`);
@@ -144,6 +182,10 @@ export class AvSessionManager {
 
   private async destroyInternal(): Promise<void> {
     this.metadataGeneration++;
+    this.artworkGeneration++;
+    this.inFlightArtworkKey = '';
+    this.pendingMetadata = null;
+    this.releaseCachedArtwork();
     this.deactivateForPause();
     this.unregisterAudioRoutingListener();
     if (!this.session) {
@@ -191,66 +233,255 @@ export class AvSessionManager {
 
   /**
    * Push video metadata (title, author, cover art, duration) to the system media panel.
-   * Downloads the thumbnail as a PixelMap without forcing any target dimensions so the
-   * original aspect ratio of the cover image is preserved in the lock-screen / notification
-   * media card (system URL-string path always crops to 1:1).
+   * Downloads the thumbnail as an aspect-ratio-preserving PixelMap (bounded to 512px max
+   * edge so it never hits AVSession IPC size limits). Text/duration refreshes never wipe
+   * already-loaded artwork or cancel an in-flight download for the same track.
    *
    * @param title       Video title string
    * @param artist      Channel / author name
    * @param duration    Total duration in seconds
-   * @param thumbnailUrl  HTTP URL for thumbnail
+   * @param thumbnailUrl  HTTP URL or local file path for thumbnail
+   * @param loadArtwork Whether to kick off artwork download if not already cached
+   * @param videoId     Optional YouTube video ID for stable assetId + thumbnail fallback chain
    */
   public setMetadata(title: string, artist: string, duration: number, thumbnailUrl?: string,
-    loadArtwork: boolean = true): void {
+    loadArtwork: boolean = true, videoId?: string): void {
+    const cleanUrl = (thumbnailUrl || '').trim();
+    const cleanVideoId = (videoId || '').trim();
+    const artworkKey = cleanUrl.length > 0
+      ? cleanUrl
+      : (YOUTUBE_VIDEO_ID_RE.test(cleanVideoId) ? `yt:${cleanVideoId}` : '');
+
+    if (!this.session) {
+      // Session init may still be queued behind a previous destroy(); keep the
+      // latest metadata (preserving loadArtwork=true if already requested) and
+      // replay as soon as initInternal() activates the session.
+      const prevLoad = this.pendingMetadata !== null
+        && this.pendingMetadata.videoId === cleanVideoId
+        && this.pendingMetadata.loadArtwork;
+      this.pendingMetadata = {
+        title: title,
+        artist: artist,
+        duration: duration,
+        thumbnailUrl: cleanUrl,
+        loadArtwork: loadArtwork || prevLoad,
+        videoId: cleanVideoId
+      };
+      return;
+    }
+
+    this.pendingMetadata = null;
+    const assetId = cleanVideoId.length > 0 ? cleanVideoId : (title || 'default');
+    const isSameArtwork = artworkKey.length > 0 && artworkKey === this.cachedArtworkKey;
+    const isSameInFlight = artworkKey.length > 0 && artworkKey === this.inFlightArtworkKey;
+
+    if (!isSameArtwork && !isSameInFlight) {
+      // Switching to a different video/cover: cancel any previous artwork fetch
+      // and drop stale cached artwork so the old cover never leaks onto the new track.
+      if (this.inFlightArtworkKey.length > 0 && this.inFlightArtworkKey !== artworkKey) {
+        this.artworkGeneration++;
+        this.inFlightArtworkKey = '';
+      }
+      if (this.cachedArtworkKey !== artworkKey) {
+        this.releaseCachedArtwork();
+      }
+    }
+
+    this.lastMetadataTitle = title;
+    this.lastMetadataArtist = artist;
+    this.lastMetadataDuration = duration;
+    this.lastMetadataAssetId = assetId;
+
+    // 1. Immediately push text/duration metadata, reusing cached PixelMap whenever
+    //    available so a duration update never erases the system media card cover.
+    const cachedPm = isSameArtwork ? this.cachedArtworkPixelMap : undefined;
+    this.pushMetadataToSession(assetId, title, artist, duration, cachedPm, undefined);
+
+    // 2. Load artwork asynchronously when requested and not yet cached / in-flight.
+    if (!loadArtwork || artworkKey.length === 0) {
+      return;
+    }
+    if (cachedPm || isSameInFlight) {
+      return;
+    }
+
+    const candidates = this.buildThumbnailCandidates(cleanUrl, cleanVideoId);
+    if (candidates.length === 0) {
+      return;
+    }
+    const artGen = ++this.artworkGeneration;
+    this.inFlightArtworkKey = artworkKey;
+    this.downloadArtworkWithFallback(candidates)
+      .then((pixelMap: image.PixelMap | undefined) => {
+        if (artGen !== this.artworkGeneration || !this.session) {
+          pixelMap?.release().catch((e: BusinessError) => Logger.warn(TAG, `stale artwork release failed: ${e.message}`));
+          return;
+        }
+        this.inFlightArtworkKey = '';
+        if (pixelMap) {
+          this.releaseCachedArtwork();
+          this.cachedArtworkKey = artworkKey;
+          this.cachedArtworkPixelMap = pixelMap;
+          this.pushMetadataToSession(
+            this.lastMetadataAssetId,
+            this.lastMetadataTitle,
+            this.lastMetadataArtist,
+            this.lastMetadataDuration,
+            pixelMap,
+            undefined
+          );
+        } else {
+          // Last-resort URL string fallback (works on non-proxy networks even if local decode failed)
+          const fallbackHttp = candidates.find((u: string): boolean =>
+            u.startsWith('http://') || u.startsWith('https://'));
+          if (fallbackHttp) {
+            this.pushMetadataToSession(
+              this.lastMetadataAssetId,
+              this.lastMetadataTitle,
+              this.lastMetadataArtist,
+              this.lastMetadataDuration,
+              undefined,
+              fallbackHttp
+            );
+          }
+        }
+      })
+      .catch(() => {
+        if (artGen === this.artworkGeneration) {
+          this.inFlightArtworkKey = '';
+        }
+      });
+  }
+
+  private pushMetadataToSession(
+    assetId: string,
+    title: string,
+    artist: string,
+    duration: number,
+    pixelMap?: image.PixelMap,
+    fallbackUrl?: string
+  ): void {
     if (!this.session) {
       return;
     }
     const generation = ++this.metadataGeneration;
     const metadata: avSession.AVMetadata = {
-      assetId: title || 'default',
+      assetId: assetId,
       title: title,
       artist: artist,
-      duration: Math.round(duration * 1000), // AVSession uses milliseconds
+      duration: Math.round(Math.max(0, duration) * 1000), // AVSession uses milliseconds
       filter: avSession.ProtocolType.TYPE_CAST_PLUS_STREAM
         | avSession.ProtocolType.TYPE_DLNA,
       skipIntervals: avSession.SkipIntervals.SECONDS_15,
     };
+    if (pixelMap) {
+      metadata.mediaImage = pixelMap;
+    } else if (fallbackUrl) {
+      metadata.mediaImage = fallbackUrl;
+    }
+    this.session.setAVMetadata(metadata).then(() => {
+      if (generation !== this.metadataGeneration) return;
+      this.currentMetadata = metadata;
+      Logger.debug(TAG, `setAVMetadata: assetId=${assetId}, title=${title}, duration=${duration}s, hasImg=${Boolean(pixelMap || fallbackUrl)}`);
+    }).catch((e: BusinessError) => {
+      Logger.error(TAG, `setAVMetadata failed: code=${e.code}, message=${e.message}`);
+    });
+  }
 
-    const pushMetadata = (pixelMap?: image.PixelMap) => {
-      if (generation !== this.metadataGeneration || !this.session) {
-        pixelMap?.release().catch((e: BusinessError) => Logger.warn(TAG, `stale artwork release failed: ${e.message}`));
-        return;
+  private releaseCachedArtwork(): void {
+    const oldPm = this.cachedArtworkPixelMap;
+    this.cachedArtworkPixelMap = undefined;
+    this.cachedArtworkKey = '';
+    if (oldPm) {
+      oldPm.release().catch((e: BusinessError) => Logger.warn(TAG, `cached artwork release failed: ${e.message}`));
+    }
+  }
+
+  private buildThumbnailCandidates(url: string, videoId: string): string[] {
+    const list: string[] = [];
+    const pushUnique = (candidate: string): void => {
+      const trimmed = candidate.trim();
+      if (trimmed.length > 0 && list.indexOf(trimmed) < 0) {
+        list.push(trimmed);
       }
-      if (pixelMap) {
-        metadata.mediaImage = pixelMap;
-      } else if (thumbnailUrl && loadArtwork) {
-        // Fallback: pass URL string if PixelMap creation failed
-        metadata.mediaImage = thumbnailUrl;
-      }
-      this.session?.setAVMetadata(metadata).then(() => {
-        if (generation !== this.metadataGeneration) return;
-        this.currentMetadata = metadata;
-        Logger.debug(TAG, `setAVMetadata: title=${title}, duration=${duration}s`);
-      }).catch((e: BusinessError) => {
-        Logger.error(TAG, `setAVMetadata failed: code=${e.code}, message=${e.message}`);
-      });
     };
+    if (url.length > 0) {
+      pushUnique(url);
+    }
+    let ytId = YOUTUBE_VIDEO_ID_RE.test(videoId) ? videoId : '';
+    if (ytId.length === 0 && url.length > 0) {
+      const m = /(?:^https?:\/\/)?(?:i\d*\.)?ytimg\.com\/vi(?:_webp)?\/([A-Za-z0-9_-]{11})\//i.exec(url);
+      if (m && m[1]) {
+        ytId = m[1];
+      }
+    }
+    if (ytId.length > 0) {
+      for (let i = 0; i < YOUTUBE_THUMB_TIERS.length; i++) {
+        pushUnique(`https://i.ytimg.com/vi/${ytId}/${YOUTUBE_THUMB_TIERS[i]}`);
+      }
+    }
+    return list;
+  }
 
-    if (thumbnailUrl && loadArtwork) {
-      // Download thumbnail and create a PixelMap without pre-scaling so the
-      // system media card uses the image's own aspect ratio.
-      this.downloadThumbnailPixelMap(thumbnailUrl)
-        .then((pixelMap) => { pushMetadata(pixelMap); })
-        .catch(() => { pushMetadata(undefined); });
-    } else {
-      pushMetadata(undefined);
+  private async downloadArtworkWithFallback(candidates: string[]): Promise<image.PixelMap | undefined> {
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      const pm = (candidate.startsWith('http://') || candidate.startsWith('https://'))
+        ? await this.downloadThumbnailPixelMap(candidate)
+        : await this.decodeLocalThumbnailPixelMap(candidate);
+      if (pm) {
+        return pm;
+      }
+    }
+    return undefined;
+  }
+
+  private async decodeBoundedPixelMap(src: image.ImageSource): Promise<image.PixelMap> {
+    const decodeOpts: image.DecodingOptions = {
+      desiredPixelFormat: image.PixelMapFormat.RGBA_8888
+    };
+    try {
+      const info = await src.getImageInfo();
+      const origW = info?.size?.width ?? 0;
+      const origH = info?.size?.height ?? 0;
+      if (origW > 0 && origH > 0) {
+        const maxEdge = Math.max(origW, origH);
+        if (maxEdge > MAX_ARTWORK_EDGE_PX) {
+          const scale = MAX_ARTWORK_EDGE_PX / maxEdge;
+          decodeOpts.desiredSize = {
+            width: Math.max(1, Math.round(origW * scale)),
+            height: Math.max(1, Math.round(origH * scale))
+          };
+        }
+      }
+    } catch (_e) {
+      // Fall back to native decode if getImageInfo fails on an unusual container.
+    }
+    return src.createPixelMap(decodeOpts);
+  }
+
+  private async decodeLocalThumbnailPixelMap(rawPath: string): Promise<image.PixelMap | undefined> {
+    let source: image.ImageSource | undefined;
+    try {
+      const path = rawPath.startsWith('file://') ? rawPath.substring('file://'.length) : rawPath;
+      if (!path) {
+        return undefined;
+      }
+      source = image.createImageSource(path);
+      return await this.decodeBoundedPixelMap(source);
+    } catch (e) {
+      Logger.warn(TAG, `decodeLocalThumbnailPixelMap failed: ${(e as BusinessError).message}`);
+      return undefined;
+    } finally {
+      if (source) {
+        await source.release().catch(() => {});
+      }
     }
   }
 
   /**
-   * Download an image from a URL and decode it to PixelMap without resizing.
-   * Preserving the original dimensions lets the system media card show the
-   * correct aspect ratio instead of always cropping to 1:1.
+   * Download an image from a URL and decode it to an aspect-ratio-preserving PixelMap
+   * bounded to MAX_ARTWORK_EDGE_PX so it stays crisp and within AVSession IPC limits.
    */
   private async downloadThumbnailPixelMap(url: string): Promise<image.PixelMap | undefined> {
     const req = http.createHttp();
@@ -265,21 +496,21 @@ export class AvSessionManager {
       HttpDownloader.applyProxyToOptions(options, url);
       const resp = await req.request(url, options);
       if (resp.responseCode !== 200 || !resp.result) {
-        Logger.warn(TAG, `downloadThumbnailPixelMap: HTTP ${resp.responseCode}`);
+        Logger.warn(TAG, `downloadThumbnailPixelMap: HTTP ${resp.responseCode} url=${url}`);
         return undefined;
       }
       const buffer = resp.result as ArrayBuffer;
       const src = image.createImageSource(buffer);
       source = src;
-      // No desiredSize → decode at native resolution, preserving aspect ratio
-      const pixelMap = await src.createPixelMap({ desiredPixelFormat: image.PixelMapFormat.RGBA_8888 });
-      return pixelMap;
+      return await this.decodeBoundedPixelMap(src);
     } catch (e) {
       Logger.warn(TAG, `downloadThumbnailPixelMap failed: ${(e as BusinessError).message}`);
       return undefined;
     } finally {
       req.destroy();
-      if (source) await source.release();
+      if (source) {
+        await source.release().catch(() => {});
+      }
     }
   }
 

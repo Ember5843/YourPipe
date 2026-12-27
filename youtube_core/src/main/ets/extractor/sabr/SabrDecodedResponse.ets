@@ -117,18 +117,19 @@ export class SabrDecodedResponse {
     return this.isNoMediaResponse() && !!this.nextRequestPolicy;
   }
 
-  isProtectionBoundaryNoMediaResponse(): boolean {
-    return this.isNoMediaResponse() && this.streamProtectionStatus >= 2;
-  }
-
   /** Stream protection pending (status==2): server asks for attestation progress. */
   isAttestationPending(): boolean {
     return this.streamProtectionStatus === 2;
   }
 
-  /** Stream protection required (status>=3): hard boundary, no local retry helps. */
+  /**
+   * Stream protection required (status==3): the server refused the session's
+   * token. Terminal for the session (PipePipe BuiltinSabrSessionPolicy:
+   * FAIL_SABR_ERROR) — the coordinator above decides whether a new minter is
+   * worth another attempt. Never a retry loop inside the session.
+   */
   isAttestationRequired(): boolean {
-    return this.streamProtectionStatus >= 3;
+    return this.streamProtectionStatus === 3;
   }
 
   summarizeNoMediaResponse(): string {

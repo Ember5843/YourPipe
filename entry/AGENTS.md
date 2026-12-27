@@ -405,17 +405,22 @@ store caches (`favorites`, `playlists`, `subscriptions`, `watchHistory`,
   + `AuthStateHelper.refresh()` — the listener hook makes internal
   credential-loss paths (OAuth `invalid_grant`, server-cleared SID-family
   cookies) trigger the same auth-state refresh as explicit login/logout.
-- `AuthStateHelper.reconcilePlaybackClient()` — 登录态/鉴权开关变化后的唯一
-  入口（内部调用 `YoutubePlayerClientConfig.resetToAuthDefault`，落到
-  per-state configured 值）。Configured defaults: `mweb` (SABR) signed-in,
-  `visionos` guest (pot-free GAPIS direct adaptiveFormats URLs; `mweb`
-  remains selectable for SABR debugging); **tv_downgraded** (token-free direct URLs) stays
-  selectable in Options → 播放端点 for the signed-in state — a deliberate
-  divergence from upstream PipePipe, which restricts a signed-in session to
-  `mweb` only. Endpoint changes go through
-  `AuthStateHelper.applyPlayerClientConfig` (config + identity/pot reset);
-  `EntryAbility.onCreate` pushes the persisted values via
-  `YoutubePlayerClientConfig.setConfiguredClients` before reconcile.
+- `AuthStateHelper.refresh()` is the single auth-state entry point: it
+  reconciles the per-state playback client FIRST (via
+  `YoutubePlayerClientConfig.resetToAuthDefault`) and only then computes the
+  active context key / handles credential retirement (callers must not call
+  `refresh()` and reconcile in the opposite order). Configured defaults:
+  `mweb` (SABR) signed-in, `visionos` guest (pot-free GAPIS direct
+  adaptiveFormats URLs; `mweb` remains selectable for SABR debugging);
+  **tv_downgraded** (token-free direct URLs) stays selectable in Options →
+  播放端点 for the signed-in state — a deliberate divergence from upstream
+  PipePipe, which restricts a signed-in session to `mweb` only. Endpoint
+  changes go through `AuthStateHelper.applyPlayerClientConfig`: configuration
+  changes only select the new context key (old context caches/leases stay
+  isolated and reusable); changing the inactive state's endpoint does not
+  touch the active context. `EntryAbility.onCreate` pushes the persisted values
+  via `YoutubePlayerClientConfig.setConfiguredClients` before calling
+  `AuthStateHelper.refresh()`.
 - **Endpoint visibility on failure**: the player error panel shows the endpoint
   that was in effect (`ErrorInfo.endpoint` ← the endpoint of the extraction
   that failed, falling back to `YoutubePlayerClientConfig.getYoutubePlayerClient()`,
@@ -504,11 +509,56 @@ store caches (`favorites`, `playlists`, `subscriptions`, `watchHistory`,
   PoToken") triggers an immediate mint instead of waiting out the backoff,
   and mediaservice gates demand-side SIDX on the pending injection via the
   startup URL gate.
-- Only the player-token cache is **visitor-bound** (it stores the visitorData
-  + videoId it was minted against and re-mints on mismatch); the per-video and
-  DASH caches key on `videoId` only — a visitor change takes effect through
-  the generator's bootstrap invalidation plus the invalidate-time cache clear.
-  Player/per-video pot cache TTL is 6h (inline literal).
+- **Everything is scoped to a `SabrAuthContext` key** (youtube_core
+  `currentSabrAuthContextKey()`: guest/auth × credential rail × account
+  revision × playback endpoint). The UMP cache, the DASH cache, the /player
+  cache, the auth epoch, the identity pin and the minter all key on
+  `${ctxKey}|…` — a token minted under one credential state must never reach a
+  session of another (the server answers that with attestation required).
+  - The generator bootstraps from the **captured immutable
+    `PlaybackAuthSnapshot`** (`youtube_core` `PlaybackAuthSnapshot` /
+    `captureCurrentPlaybackAuthSnapshot`), never from live AuthSessionManager
+    getters: snapshot decides logged-in/guest, exact web cookie and
+    client/rail, so a queued/in-flight mint can never use another state's
+    credentials and install it under the old context key.
+  - One BotGuard runtime = one minter at a time, tagged with its context;
+    per-context invalidation epochs fence queued/in-flight bootstraps even
+    before `currentCtxKey` is installed. Warm state is tracked per context
+    (`runtimeWarmedContexts`). **Playback priority**: urgent mints may evict
+    another context's minter; non-urgent ones are deferred while that minter
+    is in active use.
+  - Invalidation is context-scoped: `mintFreshPoToken(info, state, rejected)`
+    invalidates only the minter generation that produced the refused token
+    **of that context** and mints a fresh one; `resetForContext(ctx)` is kept
+    for explicit invalidation; `resetForAuthChange()` (every context) only on
+    credential change. The session itself never force-refreshes any more.
+  - **A state switch keeps old context isolated, not destroyed**:
+    policy/endpoint switches land on a new context key and keep the old
+    context's identity/PoToken/minter caches + playing source/lease untouched
+    (fast switch-back; no abort of in-flight old POSTs). Credential changes
+    (login/logout/account replacement/server-cleared/invalid_grant) retire all
+    old contexts: clear `PlaybackAuthSnapshot` registry, all identity pins +
+    token caches + minter, reset guest-only prewarm seed, and
+    `sabrSessionStore.closeAllPlaybackLeases()` (offline `|dl` untouched).
+    Credentials, the ArkWeb cookie store and the other context's partition are
+    deliberately NOT touched on a playback-auth switch — it is not a logout.
+  - Startup prewarm visitorData is captured from an **anonymous** watch page
+    and may only seed `guest|` contexts (`isGuestAuthContextKey`); auth
+    contexts pin their own bootstrap / player-response identity.
+  - The player-token cache is additionally **visitor-bound** (visitorData +
+    videoId + client). Player/per-video pot cache TTL is 6h (inline literal).
+  - HTTP auth headers for playback are generated from the operation's snapshot:
+    `YouTubeHttpClient` web/tv injectors accept `PlaybackAuthSnapshot`
+    (SAPISIDHASH from the frozen secret; TV Bearer via
+    `getTvAuthorizationHeaderForRevision` with a revision fence); the live
+    `AuthSessionManager` getters are only legacy fallback for non-playback
+    callers. `YoutubeSabrInfo.authContextKey` / lease key / prefetch partition
+    use the base client (`getBaseYoutubePlayerClient`, ignoring one-shot
+    fallback override), and `SABR`-capable `/player` without a PoToken fails
+    with `PoTokenUnavailableError` at extraction time so the orchestrator can
+    fall back once; `YouTubePlayService` no longer mints a second DASH/UMP
+    token for SABR-only playback, and `SabrTrackBuffer` no longer sleeps the
+    server backoff (single owner = `YoutubeSabrSession`).
 - **Binding follows the home page experiment flags** (PipePipe parity):
   content binding mints per identifier (videoId for /player + UMP pots),
   session binding mints once against the DataSync ID (signed-in) or the

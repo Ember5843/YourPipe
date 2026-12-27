@@ -95,6 +95,8 @@ private:
 
     bool FetchTextOnce(const std::string& url, std::string& outBody, int32_t& outHttpCode, HttpFetchStatus& outStatus);
     bool FetchBytesOnce(const std::string& url, int64_t rangeStart, int64_t rangeEnd, std::vector<uint8_t>& outData);
+    void SetErrorCategory(StreamErrorCategory category);
+    void SetErrorCategoryIfNone(StreamErrorCategory category);
     void MergePlaylistLocked(const ParsedPlaylist& pl, bool isInitial);
     void PruneBelowReadSeqLocked();
     void PlaylistLoop();

@@ -88,17 +88,11 @@ export struct OptionsAiListPage {
 
   build() {
     List({ space: 6 }) {
-      ListItem() {
-        Text($r('app.string.yt_exp_ai_desc'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
-          .padding({ left: 16, right: 16, top: 4, bottom: 8 })
-      }
-
-      ListItem() {
-        Column() {
+      ListItemGroup() {
+        ListItem() {
           PlaybackToggleRow({
             title: $r('app.string.yt_exp_ai_title'),
+            subtitle: $r('app.string.yt_exp_ai_desc'),
             isOn: this.cfg.aiListEnabled,
             themeColor: this.themePrimary,
             transparentBackground: true,
@@ -110,26 +104,22 @@ export struct OptionsAiListPage {
             }
           })
         }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
       }
-      .padding({ left: 16, right: 16 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(SECTION_CARD_RADIUS)
+      .clip(true)
 
       if (this.cfg.aiListEnabled) {
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_ai_title') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_ai_mode'),
               options: this.modeOptions(),
               selectedIndex: this.modeIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const mode = index === 1 ? EXP_AILIST_MODE_HIDE : EXP_AILIST_MODE_MARK;
@@ -139,7 +129,9 @@ export struct OptionsAiListPage {
                 logger.info(`mode=${mode}`);
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_ai_warnlist'),
               isOn: this.cfg.aiListWarnList,
@@ -151,12 +143,13 @@ export struct OptionsAiListPage {
                 });
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_ai_sync'),
               options: this.syncOptions(),
               selectedIndex: this.syncIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const days = EXP_AILIST_SYNC_DAYS_VALUES[index] ?? 1;
@@ -166,26 +159,25 @@ export struct OptionsAiListPage {
               }
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
-        ListItem() {
-          Column({ space: 0 }) {
+        ListItemGroup() {
+          ListItem() {
             Row({ space: 8 }) {
-              Column({ space: 2 }) {
+              Column({ space: 3 }) {
                 Text($r('app.string.yt_exp_ai_status_label'))
-                  .fontSize(15)
+                  .fontSize($r('sys.float.Body_L'))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.yourtube_text_primary'))
+                  .fontColor($r('sys.color.font_primary'))
                 Text(this.statusText())
-                  .fontSize(12)
+                  .fontSize($r('sys.float.Body_S'))
                   .fontColor(this.status.error.length > 0
-                    ? $r('app.color.yourtube_text_primary')
-                    : $r('app.color.yourtube_text_quaternary'))
+                    ? $r('sys.color.warning')
+                    : $r('sys.color.font_secondary'))
                   .maxLines(2)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
@@ -193,54 +185,53 @@ export struct OptionsAiListPage {
               .layoutWeight(1)
 
               Button($r('app.string.yt_exp_ai_sync_now'))
-                .fontSize(12)
-                .height(32)
-                .padding({ left: 12, right: 12 })
-                .backgroundColor(this.themePrimary)
-                .fontColor($r('app.color.yourtube_text_inverse'))
+                .fontSize($r('sys.float.Body_S'))
+                .fontWeight(FontWeight.Medium)
+                .height(34)
+                .padding({ left: 14, right: 14 })
+                .backgroundColor($r('sys.color.comp_background_tertiary'))
+                .fontColor($r('sys.color.font_primary'))
+                .borderRadius(17)
                 .enabled(!this.status.syncing)
+                .hoverEffect(HoverEffect.Highlight)
                 .onClick(() => this.syncNow())
             }
             .width('100%')
+            .constraintSize({ minHeight: 56 })
             .padding({ left: 16, right: 16, top: 12, bottom: 12 })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
-        }
-        .padding({ left: 16, right: 16 })
 
-        ListItem() {
-          Column() {
+          ListItem() {
             OptionItem({
               icon: $r('sys.symbol.arrow_counterclockwise'),
               title: $r('app.string.yt_exp_clear_cache'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               transparentBackground: true,
               showChevron: false,
               onClickAction: () => this.clearCache()
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16, top: 8 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
+        .margin({ top: 8 })
       }
 
       ListItem() {
         Text($r('app.string.yt_exp_ai_license'))
-          .fontSize(11)
-          .fontColor($r('app.color.yourtube_text_disabled'))
+          .fontSize($r('sys.float.Body_S'))
+          .fontColor($r('sys.color.font_tertiary'))
           .textAlign(TextAlign.Center)
           .width('100%')
-          .padding({ left: 24, right: 24, top: 16, bottom: 24 })
+          .padding({ left: 8, right: 8, top: 12, bottom: 24 })
       }
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .edgeEffect(EdgeEffect.Spring)
+    .scrollBar(BarState.Off)
   }
 }

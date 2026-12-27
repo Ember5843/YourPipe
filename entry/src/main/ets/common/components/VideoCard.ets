@@ -2,8 +2,10 @@ import { VideoItem } from 'youtube_core';
 import { VideoMediaCard } from './VideoMediaCard';
 
 /**
- * List-style video entry. Thin wrapper over VideoMediaCard.
+ * List-style video entry. Reusable wrapper over VideoMediaCard so LazyForEach
+ * recycles cards directly with high reuse hit rate.
  */
+@Reusable
 @Component
 export struct VideoCard {
   @Prop video: VideoItem;
@@ -16,6 +18,14 @@ export struct VideoCard {
   @Prop showLiveTag: boolean = true;
   @Prop useFavoriteToggle: boolean = false;
   onOpenVideo?: (video: VideoItem) => void;
+  @State private reuseTick: number = 0;
+
+  aboutToReuse(params: Record<string, Object>): void {
+    this.onOpenVideo = params['onOpenVideo'] !== undefined
+      ? (params['onOpenVideo'] as (video: VideoItem) => void)
+      : undefined;
+    this.reuseTick++;
+  }
 
   build() {
     VideoMediaCard({
@@ -29,7 +39,8 @@ export struct VideoCard {
       showViewCount: this.showViewCount,
       showLiveTag: this.showLiveTag,
       useFavoriteToggle: this.useFavoriteToggle,
-      onOpenVideo: this.onOpenVideo
+      onOpenVideo: this.onOpenVideo,
+      reuseTick: this.reuseTick
     })
   }
 }

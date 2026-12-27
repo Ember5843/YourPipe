@@ -1,4 +1,4 @@
-import { AuthSessionManager, HttpDownloader, SessionIdentityManager } from 'youtube_core';
+import { HttpDownloader, SessionIdentityManager, PlaybackAuthSnapshot } from 'youtube_core';
 import web_webview from '@ohos.web.webview';
 import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
@@ -24,6 +24,18 @@ export const SABR_POTOKEN_USER_AGENT: string = FALLBACK_SABR_POTOKEN_USER_AGENT;
 /** PipePipe EXPIRY_MARGIN_MS: treat the minter as expired 60s before GenerateIT expiry. */
 const EXPIRY_MARGIN_SECONDS = 60;
 const MAX_TRACKED_TOKENS = 64;
+/**
+ * 播放优先：另一个鉴权上下文的非紧急 mint（预取 / 预热）在 minter 仍被活跃
+ * 使用时不抢占它 —— 抢占会让正在播放的会话在下一次 mint 时付出 ~3s 的
+ * BotGuard bootstrap 代价。
+ */
+const DEFER_WINDOW_MS = 120000;
+
+/** 一个 token 是由哪个 minter generation、在哪个鉴权上下文下产出的。 */
+export interface LocalDomTokenRecord {
+  generation: number;
+  ctxKey: string;
+}
 
 /**
  * Resolve the actual WebView engine UA with the `; wv` token removed
@@ -66,14 +78,21 @@ export class SabrLocalDomPoTokenGenerator {
   private bootstrap?: YoutubePageAttestationBootstrap;
   private sessionPoToken?: Uint8Array;
   private expiresAtMs: number = 0;
-  /** In-flight initialize() guard: concurrent mints share one bootstrap pass. */
-  private initPromise?: Promise<void>;
-  /** Auth/identity epoch. invalidate() bumps it; an initialize() that resolves
+  /** Serializes bootstraps: one BotGuard runtime, one minter at a time. */
+  private initChain: Promise<void> = Promise.resolve();
+  /** Auth/identity epoch. invalidateAll() bumps it; an initialize() that resolves
    *  across the bump must not pin the old identity or install its bootstrap. */
   private epoch: number = 0;
+  /** Per-context invalidation epochs: invalidate(ctxKey) must abort queued /
+   *  in-flight bootstraps of that context even before their first completion,
+   *  without disturbing another context's already installed minter. */
+  private ctxEpochs: Map<string, number> = new Map<string, number>();
   private generationCounter: number = 0;
   private currentGeneration: number = 0;
-  private mintedTokenGenerations: Map<string, number> = new Map<string, number>();
+  /** Auth context the installed minter was bootstrapped under. */
+  private currentCtxKey: string = '';
+  private lastUseMs: number = 0;
+  private mintedTokenRecords: Map<string, LocalDomTokenRecord> = new Map<string, LocalDomTokenRecord>();
 
   constructor(
     controller: web_webview.WebviewController,
@@ -85,103 +104,157 @@ export class SabrLocalDomPoTokenGenerator {
     this.userAgent = userAgent || FALLBACK_SABR_POTOKEN_USER_AGENT;
   }
 
-  async mint(_visitorData: string, identifier: string, forceRefresh: boolean): Promise<Uint8Array | undefined> {
-    if (forceRefresh || !this.bootstrap || Date.now() >= this.expiresAtMs) {
-      const epoch = this.epoch;
-      await this.initialize();
-      if (epoch !== this.epoch) {
-        throw new Error('attestation bootstrap invalidated during initialize');
-      }
+  /**
+   * Mint a PoToken for `identifier` under the auth context `ctxKey`.
+   *
+   * `urgent` marks playback-critical mints (a live SABR session / the /player
+   * request of the item being played). Non-urgent mints (queue prefetch, warm
+   * ups) must not evict a minter another context used moments ago — evicting
+   * costs a ~3s BotGuard bootstrap on the playing session's next mint, so they
+   * are deferred (undefined) while the minter is in active use.
+   */
+  private ctxEpochOf(ctxKey: string): number {
+    return this.ctxEpochs.get(ctxKey) ?? 0;
+  }
+
+  private bumpCtxEpoch(ctxKey: string): void {
+    this.ctxEpochs.set(ctxKey, this.ctxEpochOf(ctxKey) + 1);
+  }
+
+  private isInitCurrent(ctxKey: string, globalEpoch: number, ctxEpoch: number): boolean {
+    return globalEpoch === this.epoch && ctxEpoch === this.ctxEpochOf(ctxKey);
+  }
+
+  async mint(ctxKey: string, identifier: string, forceRefresh: boolean,
+    urgent: boolean = true, authSnapshot?: PlaybackAuthSnapshot): Promise<Uint8Array | undefined> {
+    const minterUsable = !!this.bootstrap && Date.now() < this.expiresAtMs;
+    if (minterUsable && this.currentCtxKey !== ctxKey && !urgent && !forceRefresh
+      && Date.now() - this.lastUseMs < DEFER_WINDOW_MS) {
+      logger.info(`mint deferred ctx=${ctxKey} activeCtx=${this.currentCtxKey} id=${identifier}`);
+      return undefined;
     }
+    const epoch = this.epoch;
+    const ctxEpoch = this.ctxEpochOf(ctxKey);
+    await this.initialize(ctxKey, forceRefresh, authSnapshot);
+    if (!this.isInitCurrent(ctxKey, epoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated during initialize');
+    }
+    this.lastUseMs = Date.now();
     const bootstrap = this.bootstrap!;
     if (bootstrap.binding === 'session') {
       if (this.sessionPoToken && this.currentGeneration > 0) {
-        this.trackMintedToken(this.sessionPoToken, this.currentGeneration);
+        this.trackMintedToken(this.sessionPoToken, this.currentGeneration, ctxKey);
       }
       return this.sessionPoToken;
     }
     const token = await this.mintIdentifier(identifier);
     if (token && token.length > 0 && this.currentGeneration > 0) {
-      this.trackMintedToken(token, this.currentGeneration);
+      this.trackMintedToken(token, this.currentGeneration, ctxKey);
     }
     return token;
   }
 
-  generationOf(token: Uint8Array): number | undefined {
+  generationOf(token: Uint8Array): LocalDomTokenRecord | undefined {
     if (!token || token.length === 0) {
       return undefined;
     }
-    return this.mintedTokenGenerations.get(poTokenBytesToString(token));
+    return this.mintedTokenRecords.get(poTokenBytesToString(token));
   }
 
-  private trackMintedToken(token: Uint8Array, generation: number): void {
+  private trackMintedToken(token: Uint8Array, generation: number, ctxKey: string): void {
     const key = poTokenBytesToString(token);
-    if (this.mintedTokenGenerations.has(key)) {
-      this.mintedTokenGenerations.delete(key);
+    if (this.mintedTokenRecords.has(key)) {
+      this.mintedTokenRecords.delete(key);
     }
-    this.mintedTokenGenerations.set(key, generation);
-    while (this.mintedTokenGenerations.size > MAX_TRACKED_TOKENS) {
-      const oldest = this.mintedTokenGenerations.keys().next();
+    this.mintedTokenRecords.set(key, { generation: generation, ctxKey: ctxKey });
+    while (this.mintedTokenRecords.size > MAX_TRACKED_TOKENS) {
+      const oldest = this.mintedTokenRecords.keys().next();
       if (oldest.done) {
         break;
       }
-      this.mintedTokenGenerations.delete(oldest.value);
+      this.mintedTokenRecords.delete(oldest.value);
     }
   }
 
   /**
    * PipePipe LocalDomPoTokenProvider.invalidate(): drop the current bootstrap
    * and minter so the next mint re-fetches the home page and starts a fresh
-   * attestation session. When expectedGeneration is supplied, leaves a newer
-   * healthy minter untouched (PipePipe tokenGeneration isolation).
+   * attestation session. Scoped to `ctxKey`: a minter bootstrapped for another
+   * auth context is left alone, and `expectedGeneration` additionally protects
+   * a newer minter (PipePipe tokenGeneration isolation).
    */
-  invalidate(expectedGeneration?: number): void {
-    if (expectedGeneration !== undefined && this.currentGeneration !== expectedGeneration) {
-      logger.info(`invalidate skipped: expectedGen=${expectedGeneration} currentGen=${this.currentGeneration}`);
+  invalidate(ctxKey: string, expectedGeneration?: number): void {
+    if (expectedGeneration !== undefined
+      && (this.currentGeneration !== expectedGeneration || this.currentCtxKey !== ctxKey)) {
+      logger.info(`invalidate skipped: expectedGen=${expectedGeneration} currentGen=${this.currentGeneration} `
+        + `ctx=${ctxKey} activeCtx=${this.currentCtxKey || '(none)'}`);
       return;
     }
-    // Bump first: an initialize() already in flight will see the mismatch and
-    // refuse to install its bootstrap / pin the old identity.
+    // Bump the per-context epoch FIRST: any queued / in-flight initialize() of
+    // this context (even before currentCtxKey was ever installed) will see the
+    // mismatch and refuse to install its bootstrap / pin an old identity.
+    this.bumpCtxEpoch(ctxKey);
+    if (this.currentCtxKey === ctxKey) {
+      this.bootstrap = undefined;
+      this.sessionPoToken = undefined;
+      this.expiresAtMs = 0;
+      this.currentGeneration = 0;
+      this.currentCtxKey = '';
+    } else {
+      logger.info(`invalidate ctx=${ctxKey} activeCtx=${this.currentCtxKey || '(none)'} `
+        + '(only in-flight init of target ctx fenced)');
+    }
+  }
+
+  /** Credential change: every context's minter is stale. */
+  invalidateAll(): void {
     this.epoch++;
+    this.ctxEpochs.clear();
     this.bootstrap = undefined;
     this.sessionPoToken = undefined;
     this.expiresAtMs = 0;
     this.currentGeneration = 0;
+    this.currentCtxKey = '';
   }
 
   /**
-   * Idempotent bootstrap: while one initialization is running, later callers
-   * (e.g. the startup warmRuntime racing a real mint) await the same promise
-   * instead of duplicating the home-page fetch and interleaving runJavaScript
-   * on the singleton BotGuard state. The guard clears on settle — a failure
-   * leaves no stale promise so the next mint retries, and a success is
-   * re-entered once the bootstrap expires (mint() gates on expiresAtMs).
+   * Idempotent bootstrap, serialized through one chain: concurrent mints never
+   * interleave runJavaScript on the singleton BotGuard state, and a bootstrap
+   * another caller already installed for the SAME context is reused.
    */
-  private initialize(): Promise<void> {
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-    const pending = this.doInitialize();
-    this.initPromise = pending;
-    const clear = (): void => {
-      if (this.initPromise === pending) {
-        this.initPromise = undefined;
+  private initialize(ctxKey: string, force: boolean,
+    authSnapshot?: PlaybackAuthSnapshot): Promise<void> {
+    const globalEpoch = this.epoch;
+    const ctxEpoch = this.ctxEpochOf(ctxKey);
+    const run = this.initChain.then(async () => {
+      if (!force && this.bootstrap && this.currentCtxKey === ctxKey && Date.now() < this.expiresAtMs) {
+        return;
       }
-    };
-    pending.then(clear, clear);
-    return pending;
+      await this.doInitialize(ctxKey, authSnapshot, globalEpoch, ctxEpoch);
+    });
+    this.initChain = run.catch(() => {
+    });
+    return run;
   }
 
-  private async doInitialize(): Promise<void> {
-    const epoch = this.epoch;
-    logger.info('initialization start');
+  private async doInitialize(ctxKey: string, authSnapshot: PlaybackAuthSnapshot | undefined,
+    globalEpoch: number, ctxEpoch: number): Promise<void> {
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated before initialize');
+    }
+    logger.info(`initialization start ctx=${ctxKey}`);
     const helperBytes: Uint8Array = this.resourceManager.getRawFileContentSync('sabr_po_token.js');
     const helper = new util.TextDecoder('utf-8').decodeWithStream(helperBytes);
     await this.runJs(helper);
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated during helper setup');
+    }
 
-    const auth = AuthSessionManager.getInstance();
-    const loggedIn = auth?.hasCookieAuthForUserData() === true;
-    const loginCookie = loggedIn ? (auth?.getCookieStringForUserData() || '') : '';
+    // 播放鉴权上下文决定 bootstrap 身份 —— 只使用捕获的不可变凭据快照，
+    // 绝不读实时 AuthSessionManager：已登录但关闭播放鉴权时必须按匿名 bootstrap；
+    // 且排队/执行期间切换开关不能把新凭据 mint 结果装进旧上下文的 key。
+    const loggedIn = authSnapshot?.hasWebAuth === true;
+    const loginCookie = loggedIn ? (authSnapshot?.webCookie || '') : '';
     const pageHtml = await requestText(
       YOUTUBE_HOME,
       http.RequestMethod.GET,
@@ -192,7 +265,7 @@ export class SabrLocalDomPoTokenGenerator {
         'Accept-Language': 'en-US',
         'Cookie': loginCookie.length > 0 ? loginCookie : ANONYMOUS_COOKIE
       });
-    if (epoch !== this.epoch) {
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
       throw new Error('attestation bootstrap invalidated during home fetch');
     }
     const bootstrap = parseYoutubePageAttestationBootstrap(pageHtml);
@@ -200,12 +273,15 @@ export class SabrLocalDomPoTokenGenerator {
       throw new Error('YouTube home does not enable a supported PO token binding');
     }
     logger.info(`bootstrap parsed client=${bootstrap.clientName} version=${bootstrap.clientVersion} `
-      + `binding=${bootstrap.binding} loggedIn=${loggedIn}`);
+      + `binding=${bootstrap.binding} loggedIn=${loggedIn} ctx=${ctxKey}`);
 
     let interpreter = bootstrap.challenge.interpreterJavascript;
     if (!interpreter) {
       interpreter = await requestText(
         bootstrap.challenge.interpreterUrl!, http.RequestMethod.GET, this.userAgent, undefined, undefined);
+      if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+        throw new Error('attestation bootstrap invalidated during interpreter fetch');
+      }
     }
 
     const runScript = `yourpipeRunBotGuard(${JSON.stringify(bootstrap.eventId)},`
@@ -214,6 +290,9 @@ export class SabrLocalDomPoTokenGenerator {
     await this.waitForStatus('botguard-ready', 15000);
     const botguardResult = await this.runJs('window.__yourpipeSabr.botguardResponse');
     const botguardResponse = decodeJsString(botguardResult);
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated during BotGuard');
+    }
 
     const integrityBody = await requestText(
       'https://jnn-pa.googleapis.com/$rpc/google.internal.waa.v1.Waa/GenerateIT',
@@ -221,6 +300,9 @@ export class SabrLocalDomPoTokenGenerator {
       this.userAgent,
       JSON.stringify([REQUEST_KEY, botguardResponse]),
       'application/json+protobuf');
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated during GenerateIT');
+    }
     const integrity = JSON.parse(integrityBody) as Object[];
     const integrityBase64 = String(integrity[0]);
     const expirationSeconds = Number(integrity[1]);
@@ -232,6 +314,9 @@ export class SabrLocalDomPoTokenGenerator {
       const jsError = decodeJsString(
         await this.runJs('window.__yourpipeSabr.error'));
       throw new Error(`Local DOM minter creation failed: ${jsError || createStatus}`);
+    }
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
+      throw new Error('attestation bootstrap invalidated during minter creation');
     }
 
     let sessionPoToken: Uint8Array | undefined = undefined;
@@ -248,7 +333,7 @@ export class SabrLocalDomPoTokenGenerator {
       sessionPoToken = await this.mintIdentifier(sessionBinding);
     }
 
-    if (epoch !== this.epoch) {
+    if (!this.isInitCurrent(ctxKey, globalEpoch, ctxEpoch)) {
       throw new Error('attestation bootstrap invalidated during minter setup');
     }
     this.bootstrap = bootstrap;
@@ -256,15 +341,18 @@ export class SabrLocalDomPoTokenGenerator {
     this.expiresAtMs = Date.now()
       + Math.max(EXPIRY_MARGIN_SECONDS, expirationSeconds - EXPIRY_MARGIN_SECONDS) * 1000;
     this.currentGeneration = ++this.generationCounter;
+    this.currentCtxKey = ctxKey;
     if (sessionPoToken && sessionPoToken.length > 0) {
-      this.trackMintedToken(sessionPoToken, this.currentGeneration);
+      this.trackMintedToken(sessionPoToken, this.currentGeneration, ctxKey);
     }
 
     // PipePipe parity: the mweb PoToken path runs on the bootstrap identity —
     // the home page visitorData drives /player, the UMP session and (for
-    // anonymous session binding) the session token itself.
-    SessionIdentityManager.pin(bootstrap.visitorData);
-    logger.info(`initialization complete gen=${this.currentGeneration} expiresIn=${expirationSeconds}s binding=${bootstrap.binding}`);
+    // anonymous session binding) the session token itself. Pinned per auth
+    // context, never process-wide.
+    SessionIdentityManager.pin(bootstrap.visitorData, ctxKey);
+    logger.info(`initialization complete gen=${this.currentGeneration} ctx=${ctxKey} `
+      + `expiresIn=${expirationSeconds}s binding=${bootstrap.binding}`);
   }
 
   private async mintIdentifier(identifier: string): Promise<Uint8Array | undefined> {

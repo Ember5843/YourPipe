@@ -1,4 +1,5 @@
 import web_webview from '@ohos.web.webview';
+import type { PlaybackAuthSnapshot } from 'youtube_core';
 import {
   FALLBACK_SABR_POTOKEN_USER_AGENT,
   resolveSabrWebViewUserAgent,
@@ -38,7 +39,7 @@ export struct SabrPoTokenWebRuntime {
           web_webview.WebviewController.prepareForPageLoad('https://accounts.google.com', true, 1);
           logger.debug('preconnected web origins: www.youtube.com x2, accounts.google.com x1');
         } catch (e) {
-          logger.warn(`prepareForPageLoad failed: ${e}`);
+          logger.warn(`prepareForPageLoad failed: ${String(e)}`);
         }
       })
       .catch((e: Error) => logger.warn(`proxy awaitReady rejected, skip preconnect: ${e.message}`));
@@ -63,7 +64,7 @@ export struct SabrPoTokenWebRuntime {
             '<!doctype html><html><head><title></title></head><body><div id="interaction"></div></body></html>',
             'text/html', 'UTF-8', 'https://www.youtube.com/', 'about:blank');
         } catch (e) {
-          logger.warn(`WebRuntime setup failed: ${e}`);
+          logger.warn(`WebRuntime setup failed: ${String(e)}`);
         }
         this.preconnectUpcomingWebOrigins();
       })
@@ -75,15 +76,19 @@ export struct SabrPoTokenWebRuntime {
         this.generator = new SabrLocalDomPoTokenGenerator(
           this.controller, getContext(this).resourceManager, this.resolvedUserAgent);
         this.provider.setMinter(async (
-          visitorData: string,
-          videoId: string,
-          forceRefresh: boolean
+          ctxKey: string,
+          identifier: string,
+          forceRefresh: boolean,
+          urgent: boolean,
+          authSnapshot?: PlaybackAuthSnapshot
         ): Promise<Uint8Array | undefined> => {
-          return await this.generator?.mint(visitorData, videoId, forceRefresh);
-        }, (expectedGeneration?: number): void => {
-          this.generator?.invalidate(expectedGeneration);
-        }, (token: Uint8Array): number | undefined => {
+          return await this.generator?.mint(ctxKey, identifier, forceRefresh, urgent, authSnapshot);
+        }, (ctxKey: string, expectedGeneration?: number): void => {
+          this.generator?.invalidate(ctxKey, expectedGeneration);
+        }, (token: Uint8Array) => {
           return this.generator?.generationOf(token);
+        }, (): void => {
+          this.generator?.invalidateAll();
         });
       })
   }

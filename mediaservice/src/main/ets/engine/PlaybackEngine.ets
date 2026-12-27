@@ -1,6 +1,6 @@
 export type PlaybackEngineState = 'stopped' | 'buffering' | 'paused' | 'playing';
 
-export type PlaybackErrorCategory = 'network' | 'url_expired' | 'format' | 'source' | 'unknown';
+export type PlaybackErrorCategory = 'network' | 'url_expired' | 'proxy_auth' | 'format' | 'source' | 'unknown';
 
 export interface PlaybackState {
   engineState: PlaybackEngineState;

@@ -1,26 +1,30 @@
 import { SabrDecodedResponse } from '../SabrDecodedResponse';
 import { SabrErrorKind } from '../SabrProtocolException';
 
-/** Force-refresh budget for one protected/empty response (execution + policy). */
-export const SABR_MAX_PO_TOKEN_REFRESHES = 2;
-/** RELOAD_PLAYER budget per session (in-place resume, requestNumber kept). */
+/**
+ * RELOAD_PLAYER budget per session (in-place resume, requestNumber kept).
+ */
 export const SABR_MAX_RELOADS_PER_SESSION = 2;
-/** ROTATE_IDENTITY budget per session. */
-export const SABR_MAX_ATTESTATION_IDENTITY_ROTATIONS = 3;
-/** Consecutive attestation-pending no-media responses before FAIL. */
+/**
+ * Consecutive "attestation pending" (status==2) no-media responses before the
+ * session gives up (PipePipe MAX_CONSECUTIVE_ATTESTATION_PENDING_RESPONSES).
+ */
 export const SABR_MAX_CONSECUTIVE_ATTESTATION_PENDING = 3;
 
-export type SabrControlActionType = 'apply_redirect' | 'sleep_backoff' | 'apply_po_token'
+export type SabrControlActionType = 'apply_redirect' | 'sleep_backoff'
   | 'recover_hole' | 'recover_policy' | 'count_policy_only' | 'retry' | 'continue' | 'fail'
-  | 'reload_player' | 'rotate_identity';
+  | 'reload_player';
 
 /**
  * One control decision produced by the policy layer and executed by
- * YoutubeSabrSession. The session owns all side effects (URL swap, backoff
- * scheduling, PoToken mint, hole/policy recovery, throws); the policy only
- * decides. Actions are an ordered fallback chain: execute in order until one
- * handles the response (e.g. apply_po_token success stops the chain, failure
- * falls through to the next action).
+ * `YoutubeSabrSession`. The session owns all side effects (URL swap, backoff
+ * scheduling, hole/policy recovery, throws); the policy only decides. Actions
+ * are an ordered fallback chain: execute in order until one handles the
+ * response.
+ *
+ * There is deliberately no token-refresh / identity-rotation action (PipePipe
+ * `fix/sabr-status-recovery`): protection responses are terminal for the
+ * session and replacing the token is the coordinator's decision.
  */
 export class SabrControlAction {
   readonly type: SabrControlActionType;
@@ -47,10 +51,6 @@ export class SabrControlAction {
 
   static sleepBackoff(ms: number): SabrControlAction {
     return new SabrControlAction('sleep_backoff', '', ms, 'protocol', '');
-  }
-
-  static applyPoToken(): SabrControlAction {
-    return new SabrControlAction('apply_po_token', '', 0, 'protocol', '');
   }
 
   static recoverHole(): SabrControlAction {
@@ -82,10 +82,6 @@ export class SabrControlAction {
     return new SabrControlAction('reload_player', '', 0, 'protocol', reason, token);
   }
 
-  static rotateIdentity(): SabrControlAction {
-    return new SabrControlAction('rotate_identity', '', 0, 'protocol', '');
-  }
-
   static fail(kind: SabrErrorKind, message: string): SabrControlAction {
     return new SabrControlAction('fail', '', 0, kind, message);
   }
@@ -100,11 +96,8 @@ export type SabrPolicyPhase = 'pump' | 'fetch';
 export interface SabrPolicyContext {
   phase: SabrPolicyPhase;
   redirectCount: number;
-  poTokenRefreshes: number;
   consecutiveNoMedia: number;
   policyOnly: number;
-  hasPoToken: boolean;
-  hasPoTokenProvider: boolean;
   /** fetch phase only: cache key of the demanded segment, for error messages. */
   requestKey: string;
   /** fetch phase only: a hole re-advertise is possible for this request. */
@@ -113,14 +106,10 @@ export interface SabrPolicyContext {
   policyRecoveryAvailable: boolean;
   /** RELOAD_PLAYER attempts already spent (epoch counter). */
   reloads: number;
-  /** ROTATE_IDENTITY attempts already spent (session counter). */
-  attestationRotations: number;
   /** Consecutive attestation-pending no-media responses seen so far. */
   consecutiveAttestationPending: number;
-  /** An info reloader is wired (RELOAD_PLAYER / ROTATE_IDENTITY can re-probe). */
+  /** An info reloader is wired (RELOAD_PLAYER can re-probe). */
   hasInfoReloader: boolean;
-  /** The PoToken provider can invalidate the current identity (ROTATE_IDENTITY). */
-  canRotateIdentity: boolean;
 }
 
 /**

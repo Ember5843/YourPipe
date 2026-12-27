@@ -609,6 +609,14 @@
             "value": "Playback error, please retry"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "Playback link expired, please retry"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "Proxy authentication failed, check proxy settings"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "No comments"
         },
@@ -1062,15 +1070,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "Recommended: video and audio already merged"
+            "value": "Audio & video merged"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "Video and audio downloaded separately, then merged"
+            "value": "Separate tracks merged"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "Fetch A/V via SABR/UMP session segments, then merge (same stack as playback)"
+            "value": "SABR segments merged"
         },
         {
             "name": "yt_download_estimated_size",
@@ -1161,6 +1169,10 @@
             "value": "Translation engine"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge (Free)"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google Translate (free)"
         },
@@ -1314,7 +1326,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "HLS segments will be downloaded in their original format and joined into one file"
+            "value": "HLS segments merged"
         },
         {
             "name": "yt_video_count_format",
@@ -1485,10 +1497,6 @@
             "value": "Before signing in"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. This is a third-party YouTube client. Signing in lets you fetch your YouTube data, without active write actions such as modifying data or posting comments.\n\n2. While signed in, you can use signed-in playback to access age-restricted content and avoid IP bot checks, though it adds extra startup time.\n\n3. You can freely toggle your YouTube data access boundaries, and decide whether to enable signed-in playback based on your experience."
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "Continue to sign in"
         },
@@ -1506,7 +1514,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "Supports Cookie header format (SID=...; SAPISID=...) and JSON exported by EditThisCookie or Cookie-Editor. SID and SAPISID or __Secure-3PAPISID are required."
+            "value": "Requires SID and SAPISID / __Secure-3PAPISID."
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "Feed, subscriptions, history, search"
+            "value": "Sync feed, subscriptions & history"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "Player API and stream auth"
+            "value": "Fewer bot checks & age-restricted videos"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "An open-source YouTube client with local MPV playback and no ads — your data stays on your own device."
+            "value": "Ad-free local MPV playback with customizable quality and cache."
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "Sign in to YouTube"
+            "value": "Account & Privacy"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "Sign in via web page or QR code under Settings → Data & Account. Once signed in you can see your subscriptions, playlists and other account content; guest mode also works without signing in."
+            "value": "Browse as guest or sign in to sync subscriptions. Data stays on your device."
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "Under Settings → Playback you can set the default quality, mobile-network quality and cache duration — save data or boost quality as you prefer."
+            "value": "Adjust default quality and cache duration in Settings → Playback."
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "Downloads and local files"
+            "value": "Proxy & Offline"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "Videos can be downloaded for offline viewing and are managed on the Local tab. \"Clear all data\" never deletes your downloaded files."
+            "value": "Supports HTTP/SOCKS5 proxy and offline downloads. Clear All Data also deletes downloaded and imported files."
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "Shows a large play button in the middle of the frame while paused. Turn it off to keep the frame clean and control playback by tapping or the bottom bar."
+            "value": "Show center play button when paused"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "Adjust audio-video sync for Bluetooth or speakers (-1000 to +1000ms)"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "No whitelisted channels yet. Toggle from the player menu while watching."
+            "value": "No whitelisted channels"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "Fine-tune subtitle sync (-5s to +5s)"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "Show the Most Replayed heatmap above the seek bar and suggest jumping to the next peak after seeking forward."
+            "value": "Seek bar heatmap & jump to peak"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube forces us to wait %d seconds before continuing playback"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "Re-verifying the playback token…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. This is a third-party YouTube client. Signing in lets you fetch your YouTube data, without active write actions such as modifying data or posting comments.\n\n2. While signed in, you can use signed-in playback to access age-restricted content and avoid IP bot checks, though it adds extra startup time.\n\n3. You can freely toggle your YouTube data access boundaries, and decide whether to enable signed-in playback based on your experience."
+            "value": "Sign-in only reads your subscriptions, history, and playback streams without modifying your account. Credentials stay on your device."
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "Losslessly muxes subtitles into one single .mkv video file for players to display automatically. Pixel burn-in is not supported; choose 'Subtitle only' above to save a standalone .srt."
+            "value": "Embedded in video file"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "Saves an extra .srt subtitle file alongside the video."
+            "value": "Saved as separate .srt file"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "Downloads and saves a standard .srt subtitle file without downloading video or audio."
+            "value": "Save .srt subtitle only"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "Export"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "SABR playback & seek stability: fixed false 2s server backoff triggers and timeline drift on seek/startup across guest and signed-in playback, isolated SABR/PoToken state by auth context, and resolved stream load failures"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "Player lifecycle, PiP & native crash hardening: unified session teardown and XComponent surface ownership checks across close, video switches, and PiP restore, fixing native crashes, black frames, and unplayable same-video reopen from PiP"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "API 26 visual upgrade & UI polish: added Immersive Material toggle, static cover ambient glow, custom HSV color picker with themed Settings icons, adaptive elastic menu placement, and refined Search bar, safe-area padding, and list refill animations"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "Dynamic home category chips: fetch personalized account recommendation chips on Home when signed in (hidden for guests), automatically scrolling to top with smooth entry animations on switch"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "Audio-only floating miniBar & player efficiency: back-navigating in audio-only mode docks playback into the floating HdsTabs miniBar on phone/tablet/2in1 (strictly mutually exclusive with PiP); removed live-video blur layers to lower GPU power, eliminated 10Hz hidden-control root redraws, and isolated Stats for Nerds HUD"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "Reliable system media cover art: fixed missing AVSession cover art caused by duration-update races wiping artwork, HTTP 404 thumbnail tiers without fallback, and oversized unscaled PixelMaps exceeding IPC limits"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "Resilient translation failover & subtitle 429 fallback: added free Microsoft Edge translation with automatic multi-route failover and 429 cooldown; reduced timedtext burst requests, added seamless client-side translation fallback when YouTube tlang hits 429, and fixed dangling translated-track selections on language switch"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "TV OAuth & 18+ age-gate fix: aligned with SmartTube OAuth flow by scraping live YouTube TV client credentials and visitorData, resolving Brand Account pageId, defaulting content country fallback to US, and isolating TV Bearer playback routing"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "Translation & player polish: surface actionable error reasons when translation fails and further trim MPV event and shader overhead"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "Back to All"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "Smooth Playback"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "Visual Effects"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "Immersive Material"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "Cover Ambient Glow"
         }
     ]
 }

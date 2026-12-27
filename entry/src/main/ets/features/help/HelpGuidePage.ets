@@ -1,5 +1,6 @@
 import { curves } from '@kit.ArkUI';
 import { AppLog } from '../../common/AppLog';
+import { UIConfig } from '../../common/AppState';
 import { PreferencesStore } from '../../common/PreferencesStore';
 import { SECTION_CARD_RADIUS } from '../../common/components/MediaCardTokens';
 
@@ -20,18 +21,18 @@ interface GuidePageItem {
   illustration: Resource | null;
   title: ResourceStr;
   desc: ResourceStr;
-  details: ResourceStr[];
   isWelcome: boolean;
 }
 
 /**
- * 新手引导/帮助页：Swiper 翻页，每页一个主题（插图 + 标题 + 简述）。
+ * 新手引导/帮助页：3 张精炼视觉卡片（1. 畅快播放、2. 账号与隐私、3. 代理与离线）。
  * firstLaunch 模式带"跳过"并作为全屏覆盖层；fromSettings 模式嵌入设置面板。
  * 结束或跳过都会把 cfg_help_seen 置为已读。
  */
 @Component
 export struct HelpGuidePage {
   @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @Consume('safeAreaTop') safeAreaTop: number;
   @Consume('safeAreaBottom') safeAreaBottom: number;
   @Prop params: HelpGuidePageParams = {
@@ -45,52 +46,29 @@ export struct HelpGuidePage {
   private readonly pages: GuidePageItem[] = [
     {
       illustration: null,
-      title: $r('app.string.new_app_name'),
+      title: $r('app.string.yt_guide_c1_title'),
       desc: $r('app.string.yt_guide_p1_desc'),
-      details: [],
       isWelcome: true
     },
     {
-      illustration: $r('app.media.guide_signin'),
+      illustration: $r('app.media.guide_account'),
       title: $r('app.string.yt_guide_p2_title'),
       desc: $r('app.string.yt_guide_p2_desc'),
-      details: [],
-      isWelcome: false
-    },
-    {
-      illustration: $r('app.media.guide_account'),
-      title: $r('app.string.yt_guide_p3_title'),
-      desc: $r('app.string.yt_guide_p3_desc'),
-      details: [
-        $r('app.string.yt_guide_p3_user_data'),
-        $r('app.string.yt_guide_p3_playback')
-      ],
-      isWelcome: false
-    },
-    {
-      illustration: $r('app.media.guide_network'),
-      title: $r('app.string.yt_guide_p4_title'),
-      desc: $r('app.string.yt_guide_p4_desc'),
-      details: [],
-      isWelcome: false
-    },
-    {
-      illustration: $r('app.media.guide_quality'),
-      title: $r('app.string.yt_guide_p5_title'),
-      desc: $r('app.string.yt_guide_p5_desc'),
-      details: [],
       isWelcome: false
     },
     {
       illustration: $r('app.media.guide_download'),
       title: $r('app.string.yt_guide_p6_title'),
       desc: $r('app.string.yt_guide_p6_desc'),
-      details: [],
       isWelcome: false
     }
   ];
 
   aboutToAppear(): void {
+    if (!this.uiConfig.isAnimation) {
+      this.welcomeShown = true;
+      return;
+    }
     // 欢迎页入场动画：等初始帧渲染后再触发
     setTimeout(() => {
       this.welcomeShown = true;
@@ -116,7 +94,7 @@ export struct HelpGuidePage {
   }
 
   @Builder
-  private WelcomeContent() {
+  private WelcomeContent(item: GuidePageItem) {
     Column({ space: 0 }) {
       Image($r('app.media.app_icon'))
         .width(96)
@@ -124,26 +102,35 @@ export struct HelpGuidePage {
         .borderRadius(SECTION_CARD_RADIUS)
         .scale({ x: this.welcomeShown ? 1 : 0.6, y: this.welcomeShown ? 1 : 0.6 })
         .opacity(this.welcomeShown ? 1 : 0)
-        .animation({ duration: 500, curve: curves.springMotion(0.5, 0.7) })
+        .animation(this.uiConfig.isAnimation ? { duration: 500, curve: curves.springMotion(0.5, 0.7) } : undefined)
 
       Text($r('app.string.new_app_name'))
-        .fontSize(30)
+        .fontSize($r('sys.float.Title_L'))
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.yourtube_text_primary'))
+        .fontColor($r('sys.color.font_primary'))
         .margin({ top: 24 })
         .opacity(this.welcomeShown ? 1 : 0)
         .translate({ x: 0, y: this.welcomeShown ? 0 : 16 })
-        .animation({ duration: 400, delay: 150, curve: Curve.EaseOut })
+        .animation(this.uiConfig.isAnimation ? { duration: 400, delay: 120, curve: Curve.EaseOut } : undefined)
 
-      Text($r('app.string.yt_guide_p1_desc'))
-        .fontSize(15)
-        .fontColor($r('app.color.yourtube_text_secondary'))
-        .textAlign(TextAlign.Center)
-        .lineHeight(24)
-        .margin({ top: 16 })
+      Text(item.title)
+        .fontSize($r('sys.float.Title_S'))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.themePrimary)
+        .margin({ top: 8 })
         .opacity(this.welcomeShown ? 1 : 0)
         .translate({ x: 0, y: this.welcomeShown ? 0 : 16 })
-        .animation({ duration: 400, delay: 300, curve: Curve.EaseOut })
+        .animation(this.uiConfig.isAnimation ? { duration: 400, delay: 180, curve: Curve.EaseOut } : undefined)
+
+      Text(item.desc)
+        .fontSize($r('sys.float.Body_M'))
+        .fontColor($r('sys.color.font_secondary'))
+        .textAlign(TextAlign.Center)
+        .lineHeight(22)
+        .margin({ top: 12 })
+        .opacity(this.welcomeShown ? 1 : 0)
+        .translate({ x: 0, y: this.welcomeShown ? 0 : 16 })
+        .animation(this.uiConfig.isAnimation ? { duration: 400, delay: 240, curve: Curve.EaseOut } : undefined)
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
@@ -154,13 +141,9 @@ export struct HelpGuidePage {
     Column({ space: 0 }) {
       if (item.illustration !== null) {
         if (this.params.mode === 'firstLaunch') {
-          // 首启全屏：插图占满文本之外的剩余空间并垂直居中，文本永远完整可见，
-          // 高度受限时插图自动缩小而不是挤出文本
           Column() {
             Image(item.illustration)
               .width('100%')
-              // 大屏（平板/2in1）下限制插图最大宽度，避免横向几乎铺满全屏；
-              // maxHeight 100% 让插图在高度紧张时收缩进剩余空间
               .constraintSize({ maxWidth: 480, maxHeight: '100%' })
               .aspectRatio(1.5)
               .objectFit(ImageFit.Contain)
@@ -171,8 +154,6 @@ export struct HelpGuidePage {
           .layoutWeight(1)
           .justifyContent(FlexAlign.Center)
         } else {
-          // fromSettings（Options sheet）：高度有限，插图按自然尺寸展示，
-          // 整页包在 Scroll 里，放不下时向下滑动查看
           Image(item.illustration)
             .width('100%')
             .constraintSize({ maxWidth: 480 })
@@ -185,49 +166,20 @@ export struct HelpGuidePage {
       }
 
       Text(item.title)
-        .fontSize(22)
+        .fontSize($r('sys.float.Title_S'))
         .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.yourtube_text_primary'))
+        .fontColor($r('sys.color.font_primary'))
         .textAlign(TextAlign.Center)
-        .margin({ top: item.details.length > 0 ? 16 : 20 })
+        .margin({ top: 20 })
 
       Text(item.desc)
-        .fontSize(15)
-        .fontColor($r('app.color.yourtube_text_secondary'))
+        .fontSize($r('sys.float.Body_M'))
+        .fontColor($r('sys.color.font_secondary'))
         .textAlign(TextAlign.Center)
-        .lineHeight(24)
-        .margin({ top: 12 })
-
-      if (item.details.length > 0) {
-        Column({ space: 10 }) {
-          ForEach(item.details, (detail: ResourceStr, index: number) => {
-            Row({ space: 10 }) {
-              Row()
-                .width(4)
-                .height(24)
-                .borderRadius(2)
-                .backgroundColor(this.themePrimary)
-
-              Text(detail)
-                .fontSize(12)
-                .fontColor($r('app.color.yourtube_text_primary'))
-                .lineHeight(18)
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-            .padding({ left: 12, right: 12, top: 10, bottom: 10 })
-            .borderRadius($r('app.float.common_border_radius_5'))
-            .backgroundColor($r('app.color.yourtube_bg_surface_muted'))
-          }, (_detail: ResourceStr, index: number) => `guide_detail_${index}`)
-        }
-        .width('100%')
-        .margin({ top: 12 })
-      }
+        .lineHeight(22)
+        .margin({ top: 10 })
     }
     .width('100%')
-    // firstLaunch 全屏：占满 Swiper 视口配合插图 layoutWeight 弹性适配；
-    // fromSettings：包在 Scroll 内，必须按内容换行（撑满视口会导致无法下滑）
     .height(this.params.mode === 'firstLaunch' ? '100%' : 'auto')
     .alignItems(HorizontalAlign.Center)
     .padding({ bottom: 12 })
@@ -240,9 +192,10 @@ export struct HelpGuidePage {
         Blank()
         if (this.params.mode === 'firstLaunch' && !this.isLastPage()) {
           Text($r('app.string.yt_guide_skip'))
-            .fontSize(14)
-            .fontColor($r('app.color.yourtube_text_secondary'))
+            .fontSize($r('sys.float.Body_M'))
+            .fontColor($r('sys.color.font_secondary'))
             .padding({ left: 16, right: 16, top: 8, bottom: 8 })
+            .hoverEffect(HoverEffect.Highlight)
             .onClick(() => {
               this.finishGuide();
             })
@@ -250,9 +203,6 @@ export struct HelpGuidePage {
       }
       .width('100%')
       .height(this.params.mode === 'firstLaunch' ? 44 : 8)
-      // firstLaunch 覆盖层位于 Navigation 内容区（标题栏之下），需额外避开标题栏高度；
-      // fromSettings 嵌在 Options sheet 内（自带标题栏和 insets），不能再叠加 safeAreaTop，
-      // 否则内容被整体下压、底部文本被挤出可视区
       .margin({ top: this.params.mode === 'firstLaunch' ? this.safeAreaTop + 48 : 0 })
 
       // 内容：Swiper 翻页
@@ -260,12 +210,10 @@ export struct HelpGuidePage {
         ForEach(this.pages, (item: GuidePageItem, index: number) => {
           Column() {
             if (item.isWelcome) {
-              this.WelcomeContent()
+              this.WelcomeContent(item)
             } else if (this.params.mode === 'firstLaunch') {
-              // 首启全屏：内容按可用高度弹性收缩（插图 layoutWeight），整页一屏展示
               this.StandardContent(item)
             } else {
-              // fromSettings（Options sheet）：插图按自然尺寸展示，可下滑查看
               Scroll() {
                 this.StandardContent(item)
               }
@@ -279,16 +227,15 @@ export struct HelpGuidePage {
           .height('100%')
           .justifyContent(item.isWelcome ? FlexAlign.Center : FlexAlign.Start)
           .padding({ left: 32, right: 32 })
-          // 翻页内容动画：非当前页淡出并横向偏移
           .opacity(this.currentIndex === index ? 1 : 0)
           .translate({ x: this.currentIndex === index ? 0 : (index < this.currentIndex ? -24 : 24) })
-          .animation({ duration: 300, curve: Curve.EaseOut })
+          .animation(this.uiConfig.isAnimation ? { duration: 300, curve: Curve.EaseOut } : undefined)
         }, (_item: GuidePageItem, index: number) => index.toString())
       }
       .index($$this.currentIndex)
       .loop(false)
       .indicator(false)
-      .duration(300)
+      .duration(this.uiConfig.isAnimation ? 300 : 0)
       .width('100%')
       .layoutWeight(1)
 
@@ -301,8 +248,8 @@ export struct HelpGuidePage {
             .borderRadius(4)
             .backgroundColor(this.currentIndex === index
               ? this.themePrimary
-              : $r('app.color.yourtube_divider'))
-            .animation({ duration: 200, curve: Curve.EaseOut })
+              : $r('sys.color.comp_divider'))
+            .animation(this.uiConfig.isAnimation ? { duration: 200, curve: Curve.EaseOut } : undefined)
         }, (_dot: GuidePageItem, index: number) => `dot_${index}`)
       }
       .justifyContent(FlexAlign.Center)
@@ -310,16 +257,16 @@ export struct HelpGuidePage {
 
       if (this.isLastPage()) {
         Button($r('app.string.yt_option_reset_settings'))
-          .fontSize(16)
+          .fontSize($r('sys.float.Body_L'))
           .fontWeight(FontWeight.Medium)
-          .fontColor(this.themePrimary)
-          .backgroundColor(Color.Transparent)
-          .border({ width: 1, color: this.themePrimary })
-          .borderRadius(SECTION_CARD_RADIUS)
+          .fontColor($r('sys.color.font_primary'))
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .borderRadius(24)
           .width('72%')
           .constraintSize({ maxWidth: 400 })
-          .height(48)
+          .height(44)
           .margin({ bottom: 12 })
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => {
             this.params.onResetSettings();
           })
@@ -327,11 +274,11 @@ export struct HelpGuidePage {
 
       // 主按钮：下一页 / 完成
       Button(this.isLastPage() ? $r('app.string.yt_guide_done') : $r('app.string.yt_guide_next'))
-        .fontSize(16)
+        .fontSize($r('sys.float.Body_L'))
         .fontWeight(FontWeight.Medium)
         .fontColor(Color.White)
         .backgroundColor(this.themePrimary)
-        .borderRadius(SECTION_CARD_RADIUS)
+        .borderRadius(24)
         .width('72%')
         .constraintSize({ maxWidth: 400 })
         .height(48)
@@ -342,6 +289,6 @@ export struct HelpGuidePage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor($r('app.color.yourtube_bg_page'))
+    .backgroundColor($r('sys.color.background_secondary'))
   }
 }

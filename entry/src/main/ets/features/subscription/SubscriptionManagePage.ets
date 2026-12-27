@@ -11,6 +11,7 @@ import { ChannelInfoService, ChannelProfile } from '../../features/user/ChannelI
 import { PreferencesStore } from '../../common/PreferencesStore';
 import { LocalStore } from '../../common/LocalStore';
 import { FeedServiceProvider } from '../../common/FeedServiceProvider';
+import { getFeedContentWidthVp, getWideListColumnCount } from '../../common/utils/ListLayoutUtils';
 
 const logger = AppLog.getInstance('SubscriptionManagePage');
 
@@ -19,6 +20,7 @@ export struct SubscriptionManagePage {
   @StorageLink('subscriptions') subscriptions: SubscriptionUser[] = [];
   @StorageLink('authStatus') authStatus: AuthAccountStatus = new AuthAccountStatus();
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
+  @StorageLink('deviceWidth') deviceWidth: number = 0;
   @Consume('safeAreaTop') safeAreaTop: number = 0;
   @Consume('safeAreaBottom') safeAreaBottom: number = 0;
   @State channelMap: Record<string, SearchChannelItem> = {};
@@ -36,6 +38,11 @@ export struct SubscriptionManagePage {
 
   private isSignedIn(): boolean {
     return AuthSessionManager.getInstance()?.hasAuthForUserData() === true;
+  }
+
+  /** 宽屏（平板/2in1/TV）多列卡片数。 */
+  private getWideListColumns(): number {
+    return getWideListColumnCount(getFeedContentWidthVp(this.getUIContext(), this.deviceWidth));
   }
 
   private buildPlaceholder(item: SubscriptionUser, colorSeed: number = 0): SearchChannelItem {
@@ -250,43 +257,69 @@ export struct SubscriptionManagePage {
     Column() {
       Refresh({ refreshing: $$this.isRefreshing }) {
         List({ scroller: SubscriptionScrollCoordinator.scroller, space: 8 }) {
-          ListItem() {
-            Column() {
-              if (this.syncMessage.length > 0) {
-                Text(this.syncMessage)
-                  .fontSize(12)
-                  .fontColor($r('app.color.yourtube_text_hint'))
-                  .width('100%')
-              } else if (this.isSignedIn()) {
-                Text($r('app.string.yt_sub_pull_to_sync'))
-                  .fontSize(12)
-                  .fontColor($r('app.color.yourtube_text_hint'))
-                  .width('100%')
+          if (this.syncMessage.length > 0 || (this.subscriptions.length === 0 && this.isSignedIn())) {
+            ListItem() {
+              Column() {
+                if (this.syncMessage.length > 0) {
+                  Text(this.syncMessage)
+                    .fontSize(12)
+                    .fontColor($r('app.color.yourtube_text_hint'))
+                    .width('100%')
+                } else if (this.isSignedIn()) {
+                  Text($r('app.string.yt_sub_pull_to_sync'))
+                    .fontSize(12)
+                    .fontColor($r('app.color.yourtube_text_hint'))
+                    .width('100%')
+                }
               }
+              .alignItems(HorizontalAlign.Start)
+              .margin({ top: 8, bottom: 8 })
+              .padding({ left: 4, right: 4 })
+              .width('100%')
             }
-            .alignItems(HorizontalAlign.Start)
-            .margin({ top: 8, bottom: 12 })
-            .padding({ left: 16, right: 16 })
-            .width('100%')
           }
 
           if (this.subscriptions.length === 0) {
             ListItem() {
-              Column() {
+              Column({ space: 8 }) {
+                SymbolGlyph($r('sys.symbol.person_2'))
+                  .fontSize(44)
+                  .fontColor([$r('app.color.yourtube_text_disabled')])
+                  .margin({ bottom: 4 })
                 Text($r('app.string.yt_empty_no_subs'))
                   .fontSize(14)
                   .fontColor($r('app.color.yourtube_text_secondary'))
-                  .margin({ top: 40 })
                 Text(this.isSignedIn()
                   ? $r('app.string.yt_sub_signed_in_pull_hint')
                   : $r('app.string.yt_empty_subs_hint_alt'))
                   .fontSize(12)
                   .fontColor($r('app.color.yourtube_text_hint'))
-                  .margin({ top: 6 })
               }
               .width('100%')
               .alignItems(HorizontalAlign.Center)
-              .padding({ bottom: 24 })
+              .padding({ top: 48, bottom: 24 })
+            }
+          } else if (this.getWideListColumns() > 1) {
+            ListItem() {
+              GridRow({
+                columns: this.getWideListColumns(),
+                gutter: { x: 8, y: 8 }
+              }) {
+                ForEach(this.subscriptions, (item: SubscriptionUser) => {
+                  GridCol({ span: 1 }) {
+                    ChannelCard({
+                      channel: this.channelMap[item.channelId]
+                        ? this.channelMap[item.channelId]
+                        : this.buildPlaceholder(item),
+                      typeLabel: $r('app.string.yt_label_user'),
+                      showDescription: true,
+                      forceActionLabel: $r('app.string.yt_action_unsubscribe')
+                    })
+                  }
+                  .transition(customAnimationUtil.listItemCrudTransition(this.uiConfig))
+                }, (item: SubscriptionUser) => item.channelId)
+              }
+              .width('100%')
             }
           } else {
             // 关键：ForEach itemGenerator 绝不能声明第二参数 index，否则 ArkUI 会自动把

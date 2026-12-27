@@ -653,6 +653,14 @@
             "value": "재생 오류가 발생했습니다. 다시 시도하세요"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "재생 링크가 만료되었습니다. 다시 시도하세요"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "프록시 인증에 실패했습니다. 프록시 설정을 확인하세요"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "댓글 없음"
         },
@@ -1258,15 +1266,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "권장: 동영상과 오디오가 이미 병합되어 추가 처리가 필요 없음"
+            "value": "영상·음성 통합"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "동영상과 오디오를 각각 다운로드한 후 자동 병합"
+            "value": "트랙 개별 다운로드 후 병합"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "SABR/UMP 세션으로 세그먼트 단위 오디오/비디오를 받아 자동 병합 (재생과 동일 소스)"
+            "value": "SABR 세그먼트 병합"
         },
         {
             "name": "yt_download_estimated_size",
@@ -1457,6 +1465,10 @@
             "value": "번역 엔진"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge (무료)"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google 번역(무료)"
         },
@@ -1610,7 +1622,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "HLS 스트림은 원본 세그먼트 형식으로 다운로드되어 하나의 파일로 이어 붙입니다"
+            "value": "HLS 세그먼트 병합"
         },
         {
             "name": "yt_video_count_format",
@@ -1781,10 +1793,6 @@
             "value": "로그인 안내"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. 이 앱은 서드파티 YouTube 클라이언트입니다. 로그인하면 YouTube 데이터를 가져올 수 있지만, 수정·삭제나 댓글 작성 등 계정 조작 기능은 제공하지 않습니다.\n\n2. 로그인 상태 재생을 사용하면 연령 제한 콘텐츠 시청 및 IP 차단 우회가 가능하지만, 추가 대기 시간이 발생합니다.\n\n3. YouTube 데이터 접근 범위를 자유롭게 켜고 끌 수 있으며, 사용 경험에 따라 로그인 상태 재생 여부를 결정하시기 바랍니다."
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "계속 로그인"
         },
@@ -1802,7 +1810,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "header 형식(SID=...; SAPISID=...) 또는 EditThisCookie / Cookie-Editor로보낸 JSON을 지원합니다. SID와 SAPISID / __Secure-3PAPISID가 포함되어야 합니다."
+            "value": "SID 및 SAPISID / __Secure-3PAPISID가 필요합니다."
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "피드, 구독, 기록, 검색"
+            "value": "추천, 구독 및 시청 기록 동기화"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "재생 API 및 스트림 URL 인증"
+            "value": "인증 감소 및 연령 제한 동영상 지원"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "오픈 소스 서드파티 YouTube 클라이언트: 로컬 MPV 재생, 광고 없음, 데이터는 사용자 기기에만 저장됩니다."
+            "value": "광고 없는 로컬 MPV 재생. 화질과 캐시를 자유롭게 설정할 수 있습니다."
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "YouTube 계정 로그인"
+            "value": "계정 및 개인정보"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "「설정 → 데이터 및 계정」에서 웹 또는 QR 코드로 로그인하세요. 로그인하면 구독과 재생목록 등 계정 콘텐츠를 볼 수 있고, 로그인하지 않아도 게스트로 정상 사용할 수 있습니다."
+            "value": "게스트로 보거나 로그인해 구독을 동기화할 수 있으며 데이터는 기기에만 저장됩니다."
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "「설정 → 재생」에서 기본 화질, 모바일 네트워크 화질, 캐시 시간을 설정하여 필요에 따라 데이터를 절약하거나 화질을 높일 수 있습니다."
+            "value": "「설정 → 재생」에서 기본 화질과 캐시 길이를 조정할 수 있습니다."
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "다운로드 및 로컬"
+            "value": "프록시 및 오프라인"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "동영상을 로컬에 다운로드하여 오프라인으로 시청할 수 있으며, 다운로드한 콘텐츠는 「로컬」 페이지에서 관리합니다. 「데이터 전체 삭제」는 다운로드한 파일을 삭제하지 않습니다."
+            "value": "HTTP/SOCKS5 프록시와 오프라인 다운로드를 지원합니다. 「모든 데이터 지우기」는 다운로드 및 가져온 파일도 삭제합니다."
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "일시정지 중 화면 중앙에 큰 재생 버튼을 표시합니다. 끄면 화면 중앙이 그대로 유지되며 화면 탭이나 하단 바로 제어합니다."
+            "value": "일시정지 시 중앙 재생 버튼 표시"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "블루투스 등의 오디오-비디오 싱크 조절 (-1000 ~ +1000ms)"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "화이트리스트 채널이 없습니다. 재생 메뉴에서 추가할 수 있습니다."
+            "value": "화이트리스트 채널 없음"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "자막과 오디오 싱크 미세 조정 (-5s ~ +5s)"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "탐색 바 위에 다시 본 장면 히트맵을 표시하고, 앞으로 탐색 후 다음 하이라이트로 이동을 제안합니다."
+            "value": "탐색 막대 히트맵 및 인기 구간 이동"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube 요청으로 재생 계속 전 %d초 대기 중입니다"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "재생 토큰을 다시 확인하는 중…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. 이 앱은 서드파티 YouTube 클라이언트입니다. 로그인하면 YouTube 데이터를 가져올 수 있지만, 수정·삭제나 댓글 작성 등 계정 조작 기능은 제공하지 않습니다.\n\n2. 로그인 상태 재생을 사용하면 연령 제한 콘텐츠 시청 및 IP 차단 우회가 가능하지만, 추가 대기 시간이 발생합니다.\n\n3. YouTube 데이터 접근 범위를 자유롭게 켜고 끌 수 있으며, 사용 경험에 따라 로그인 상태 재생 여부를 결정하시기 바랍니다."
+            "value": "로그인은 구독, 시청 기록 읽기 및 재생 인증에만 사용되며 계정을 수정하지 않습니다. 자격 증명은 기기에만 저장됩니다."
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "재인코딩 없이 단일 .mkv 동영상 파일에 자막을 무손실 병합합니다. 하드코딩(번인)은 지원되지 않으며 .srt 파일만 받으려면 위에서 '자막만 다운로드'를 선택하세요."
+            "value": "동영상 파일에 내장"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "동영상과 함께 별도의 .srt 자막 파일을 저장합니다."
+            "value": "별도 .srt 파일로 저장"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "오디오/비디오 없이 표준 .srt 자막 파일만 저장합니다."
+            "value": ".srt 자막만 저장"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "내보내기"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "SABR 재생 및 탐색 안정성 개선: 비로그인/로그인 재생 시 탐색 및 시작 단계에서 잘못된 2초 백오프와 타임라인 어긋남을 수정하고 인증 컨텍스트별 SABR/PoToken을 격리하여 일부 영상 로드 실패 해결"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "플레이어 수명 주기·PiP·네이티브 크래시 강화: 종료, 영상 전환, PiP 복귀 시 세션 정리 및 Surface 소유권 검증을 통합하여 영상 전환이나 PiP에서 동일 영상 재열기 시 발생하던 크래시·검은 화면·재생 불가 수정"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "API 26 비주얼 업그레이드 및 UI 다듬기: 몰입형 재질 토글, 정적 커버 앰비언트 글로우, 커스텀 HSV 색상 팔레트 및 설정 아이콘 테마 연동, 탄력적 메뉴 방향 자동 조정, 검색창·하단 안전 영역·목록 채우기 애니메이션 개선"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "홈 동적 카테고리 칩: 로그인 시 계정의 실제 추천 카테고리를 불러와 표시(비로그인 시 자동 숨김)하고 전환 시 상단으로 부드럽게 이동"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "오디오 전용 플로팅 미니바 및 재생 성능 최적화: 폰/태블릿/2in1에서 오디오 전용 모드 뒤로가기 시 HdsTabs 미니바로 백그라운드 재생 유지(PiP와 엄격 상호 배타); 재생 중 실시간 블러 제거로 GPU 전력 절감, 숨김 시 10Hz 루트 리드로우 차단 및 통계 HUD 분리"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "시스템 미디어 제어 커버 표시 안정화: 길이 갱신 경합으로 인한 커버 초기화, 404 썸네일 폴백 누락, 과도한 PixelMap 크기로 인한 AVSession IPC 제한 문제 해결"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "번역 다중 경로 장애 조치 및 자막 429 자동 대체: 무료 Microsoft Edge 번역 추가 및 키 없는 다중 경로 자동 전환·429 쿨다운 지원; 자막 요청 빈도를 줄이고 YouTube tlang 429 시 원본 자막 클라이언트 번역으로 자동 전환, 언어 변경 후 잘못된 선택 항목 잔류 수정"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "TV 로그인 및 18+ 연령 제한 수정: SmartTube 방식에 맞춰 YouTube TV 클라이언트 정보 및 visitorData 실시간 추출, 브랜드 계정 pageId 지원, 기본 국가 US 폴백 및 TV OAuth 재생 라우팅 적용"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "번역 및 플레이어 최적화: 번역 실패 시 구체적 원인 표시 및 MPV 이벤트/셰이더 오버헤드 추가 절감"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "전체로 돌아가기"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "쾌적한 재생"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "시각 효과"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "몰입감 재질"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "커버 앰비언트 글로우"
         }
     ]
 }

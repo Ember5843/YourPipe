@@ -609,6 +609,14 @@
             "value": "Error de reproducción, por favor reintenta"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "El enlace de reproducción ha caducado, inténtalo de nuevo"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "Error de autenticación del proxy, revisa la configuración del proxy"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "Sin comentarios"
         },
@@ -1077,6 +1085,10 @@
             "value": "Motor de traducción"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge (Gratis)"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google Translate (gratuito)"
         },
@@ -1230,7 +1242,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "Los segmentos HLS se descargarán en su formato original y se unirán en un archivo"
+            "value": "Segmentos HLS combinados"
         },
         {
             "name": "yt_video_count_format",
@@ -1401,10 +1413,6 @@
             "value": "Antes de iniciar sesión"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. Este es un cliente de YouTube de terceros. Iniciar sesión permite obtener tus datos de YouTube, pero no realizar acciones activas como modificar datos o publicar comentarios.\n\n2. Con la sesión iniciada, puedes reproducir con tu cuenta para acceder a contenido con restricción de edad y evitar bloqueos de IP, aunque añade tiempo adicional de espera.\n\n3. Puedes activar o desactivar libremente los límites de acceso a tus datos; decide según tu experiencia si activar la reproducción con cuenta."
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "Continuar para iniciar sesión"
         },
@@ -1422,7 +1430,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "Admite cabeceras Cookie y JSON exportado por EditThisCookie o Cookie-Editor. Se requieren SID y SAPISID o __Secure-3PAPISID."
+            "value": "Requiere SID y SAPISID / __Secure-3PAPISID."
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2202,15 +2210,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "Recomendado: vídeo y audio ya están combinados"
+            "value": "Audio y vídeo combinados"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "Vídeo y audio se descargan por separado y se fusionan"
+            "value": "Pistas separadas combinadas"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "Obtener A/V a través de segmentos de sesión SABR/UMP y fusionar (mismo stack que la reproducción)"
+            "value": "Segmentos SABR combinados"
         },
         {
             "name": "yt_download_estimated_size",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "Feed, suscripciones, historial, búsqueda"
+            "value": "Sincronizar feed, suscripciones e historial"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "API del reproductor y auth de stream"
+            "value": "Menos verificaciones y vídeos con restricción de edad"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "Un cliente de YouTube de código abierto con reproducción MPV local y sin anuncios: tus datos permanecen en tu propio dispositivo."
+            "value": "Reproducción local con MPV sin anuncios, calidad y caché personalizables."
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "Iniciar sesión en YouTube"
+            "value": "Cuenta y privacidad"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "Inicia sesión desde la página web o con un código QR en «Configuración → Datos y cuenta». Una vez iniciada la sesión podrás ver tus suscripciones, listas de reproducción y demás contenido de la cuenta; el modo invitado también funciona sin iniciar sesión."
+            "value": "Úsalo como invitado o inicia sesión para sincronizar suscripciones. Datos solo locales."
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "En «Configuración → Reproducción» puedes configurar la calidad predeterminada, la calidad en redes móviles y la duración de la caché: ahorra datos o mejora la calidad según prefieras."
+            "value": "Ajusta la calidad predeterminada y la caché en «Ajustes → Reproducción»."
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "Descargas y archivos locales"
+            "value": "Proxy y sin conexión"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "Los vídeos se pueden descargar para verlos sin conexión y se gestionan en la pestaña «Local». «Borrar todos los datos de la app» nunca elimina tus archivos descargados."
+            "value": "Admite proxy HTTP/SOCKS5 y descargas. «Borrar todos los datos» también elimina archivos descargados e importados."
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "Muestra un botón grande de reproducción en el centro del fotograma al pausar. Desactivado, el fotograma queda limpio; se controla tocando o con la barra inferior."
+            "value": "Mostrar botón central al pausar"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "Ajusta la sincronización para Bluetooth o altavoces (-1000 a +1000ms)"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "No hay canales en la lista blanca. Actívalo desde el menú del reproductor."
+            "value": "Sin canales en la lista blanca"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "Ajustar sincronización de subtítulos (-5s a +5s)"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "Muestra el gráfico de lo más repetido sobre la barra de progreso y sugiere saltar al siguiente pico al adelantar."
+            "value": "Mapa de calor y salto al punto clave"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube nos obliga a esperar %d segundos antes de continuar la reproducción"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "Revalidando el token de reproducción…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. Este es un cliente de YouTube de terceros. Iniciar sesión permite obtener tus datos de YouTube, pero no realizar acciones activas como modificar datos o publicar comentarios.\n\n2. Con la sesión iniciada, puedes reproducir con tu cuenta para acceder a contenido con restricción de edad y evitar bloqueos de IP, aunque añade tiempo adicional de espera.\n\n3. Puedes activar o desactivar libremente los límites de acceso a tus datos; decide según tu experiencia si activar la reproducción con cuenta."
+            "value": "Iniciar sesión solo lee suscripciones, historial y reproducción sin modificar tu cuenta. Las credenciales permanecen en tu dispositivo."
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "Multiplexa sin pérdida en un único archivo .mkv. No se admite quemado en píxeles; elige «Solo subtítulos» arriba para guardar un .srt independiente."
+            "value": "Integrado en el archivo de vídeo"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "Guarda un archivo .srt adicional junto al vídeo."
+            "value": "Guardado como archivo .srt aparte"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "Descarga y guarda solo un archivo .srt estándar sin vídeo ni audio."
+            "value": "Guardar solo subtítulo .srt"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "Exportar"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "Estabilidad de reproducción y búsqueda SABR: corregidos los falsos bloqueos de 2 s y desfases temporales al buscar o iniciar, aislamiento de SABR/PoToken por contexto de sesión y errores de carga de vídeos"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "Ciclo de vida del reproductor, PiP y protección ante cierres nativos: limpieza de sesión y control de Surface unificados al cerrar, cambiar de vídeo o restaurar desde PiP"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "Mejora visual API 26 y pulido de interfaz: interruptor de material inmersivo, resplandor ambiental estático de portada, selector de color HSV con iconos temáticos, menús adaptativos y mejoras en búsqueda, área segura y animaciones de listas"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "Categorías dinámicas en Inicio: carga de etiquetas recomendadas reales de la cuenta al iniciar sesión (ocultas para invitados) con desplazamiento suave al inicio al cambiar"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "MiniBar flotante de solo audio y eficiencia de reproducción: volver en modo solo audio acopla la reproducción en la MiniBar de HdsTabs (excluyente con PiP); eliminado el desenfoque en vídeo en vivo, detenidos los redibujados de 10 Hz con controles ocultos y HUD de estadísticas aislado"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "Portadas estables en el control multimedia del sistema: corregidas las portadas faltantes en AVSession por condiciones de carrera de duración, miniaturas 404 sin respaldo y PixelMaps demasiado grandes"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "Traducción con respaldo multirruta y alternativa ante 429 en subtítulos: añadido traductor gratuito de Microsoft Edge con conmutación automática y enfriamiento 429; menos ráfagas timedtext, traducción local automática ante 429 en tlang y limpieza de selecciones traducidas huérfanas"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "Corrección de inicio TV y restricción 18+: alineado con SmartTube mediante extracción en vivo de credenciales TV y visitorData, soporte de pageId, región US por defecto y enrutamiento TV Bearer aislado"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "Traducción y reproductor: muestra la causa concreta ante fallos de traducción y reduce aún más la carga de eventos y shaders de MPV"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "Volver a Todo"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "Reproducción fluida"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "Efectos visuales"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "Material inmersivo"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "Brillo ambiental de portada"
         }
     ]
 }

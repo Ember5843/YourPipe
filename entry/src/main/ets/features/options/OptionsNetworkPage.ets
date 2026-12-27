@@ -87,12 +87,12 @@ export struct OptionsNetworkPage {
   private getStatusColor(): ResourceColor {
     const status = this.proxyStatus;
     if (!this.networkProxyConfig.enabled) {
-      return $r('app.color.yourtube_text_quaternary');
+      return $r('sys.color.font_secondary');
     }
     if (status.bridgeFuseBlown || !status.lastApplyOk) {
-      return $r('app.color.yourtube_error');
+      return $r('sys.color.warning');
     }
-    return $r('app.color.yourtube_text_secondary');
+    return $r('sys.color.font_secondary');
   }
 
   /** 需要提示用户手动重启的条件：桥接熔断 / 上次应用失败。 */
@@ -229,7 +229,6 @@ export struct OptionsNetworkPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_proxy_enable'),
-              subtitle: $r('app.string.yt_proxy_enable_subtitle'),
               isOn: this.networkProxyConfig.enabled,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -248,33 +247,39 @@ export struct OptionsNetworkPage {
         // 常驻状态条：代理是否真的通、桥接是否活着，一眼可见。
         ListItemGroup() {
           ListItem() {
-            Column({ space: 6 }) {
+            Column({ space: 8 }) {
               Row() {
                 Text($r('app.string.yt_proxy_status_title'))
-                  .fontSize(14)
-                  .fontColor($r('app.color.yourtube_text_primary'))
+                  .fontSize($r('sys.float.Body_L'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('sys.color.font_primary'))
                 Blank()
                 Text(this.getStatusText())
-                  .fontSize(13)
+                  .fontSize($r('sys.float.Body_M'))
                   .fontColor(this.getStatusColor())
               }
               .width('100%')
+              .alignItems(VerticalAlign.Center)
 
               if (this.needRestart()) {
                 Button($r('app.string.yt_proxy_restart'))
-                  .height(36)
-                  .fontSize(14)
-                  .fontColor(Color.White)
-                  .backgroundColor(this.themePrimary)
-                  .borderRadius(18)
+                  .height(38)
+                  .fontSize($r('sys.float.Body_M'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('sys.color.font_primary'))
+                  .backgroundColor($r('sys.color.comp_background_tertiary'))
+                  .borderRadius(19)
                   .width('100%')
                   .enabled(!this.testing)
+                  .hoverEffect(HoverEffect.Highlight)
                   .onClick(() => {
                     this.restartProxy();
                   })
               }
             }
             .width('100%')
+            .constraintSize({ minHeight: 56 })
+            .justifyContent(FlexAlign.Center)
             .padding({ top: 14, bottom: 14, left: 16, right: 16 })
           }
         }
@@ -288,7 +293,6 @@ export struct OptionsNetworkPage {
               title: $r('app.string.yt_proxy_type'),
               options: this.getProxyKindOptions(),
               selectedIndex: this.networkProxyConfig.kind === 'socks5' ? 1 : 0,
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 this.networkProxyConfig.kind = index === 1 ? 'socks5' : 'http';
@@ -309,62 +313,73 @@ export struct OptionsNetworkPage {
 
         ListItemGroup() {
           ListItem() {
-            TextInput({
-              text: this.networkProxyConfig.host,
-              placeholder: $r('app.string.yt_proxy_host')
-            })
-              .width('100%')
-              .height(56)
-              .fontSize(15)
-              .fontColor($r('app.color.yourtube_text_primary'))
-              .padding({ left: 16, right: 16 })
-              .backgroundColor(Color.Transparent)
-              .onChange((v: string) => {
-                this.networkProxyConfig.host = v.trim();
-                this.testMessage = '';
+            Row({ space: 12 }) {
+              Text($r('app.string.yt_proxy_host'))
+                .fontSize($r('sys.float.Body_L'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              TextInput({
+                text: this.networkProxyConfig.host,
+                placeholder: '127.0.0.1'
               })
-              .onSubmit(() => {
-                this.persist();
-              })
+                .layoutWeight(1)
+                .height(56)
+                .fontSize($r('sys.float.Body_L'))
+                .fontColor($r('sys.color.font_primary'))
+                .textAlign(TextAlign.End)
+                .padding({ left: 8, right: 0 })
+                .backgroundColor(Color.Transparent)
+                .onChange((v: string) => {
+                  this.networkProxyConfig.host = v.trim();
+                  this.testMessage = '';
+                })
+                .onSubmit(() => {
+                  this.persist();
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
           }
 
           ListItem() {
-            TextInput({
-              text: `${this.networkProxyConfig.port}`,
-              placeholder: $r('app.string.yt_proxy_port')
-            })
-              .width('100%')
-              .height(56)
-              .fontSize(15)
-              .fontColor($r('app.color.yourtube_text_primary'))
-              .padding({ left: 16, right: 16 })
-              .type(InputType.Number)
-              .backgroundColor(Color.Transparent)
-              .onChange((v: string) => {
-                const n = parseInt(v, 10);
-                if (Number.isFinite(n)) {
-                  this.networkProxyConfig.port = Math.max(1, Math.min(65535, n));
-                }
-                this.testMessage = '';
+            Row({ space: 12 }) {
+              Text($r('app.string.yt_proxy_port'))
+                .fontSize($r('sys.float.Body_L'))
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('sys.color.font_primary'))
+              TextInput({
+                text: `${this.networkProxyConfig.port}`,
+                placeholder: '7890'
               })
-              .onSubmit(() => {
-                this.persist();
-              })
+                .layoutWeight(1)
+                .height(56)
+                .fontSize($r('sys.float.Body_L'))
+                .fontColor($r('sys.color.font_primary'))
+                .textAlign(TextAlign.End)
+                .padding({ left: 8, right: 0 })
+                .type(InputType.Number)
+                .backgroundColor(Color.Transparent)
+                .onChange((v: string) => {
+                  const n = parseInt(v, 10);
+                  if (Number.isFinite(n)) {
+                    this.networkProxyConfig.port = Math.max(1, Math.min(65535, n));
+                  }
+                  this.testMessage = '';
+                })
+                .onSubmit(() => {
+                  this.persist();
+                })
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16 })
+            .alignItems(VerticalAlign.Center)
           }
         }
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
-
-        // 地址格式示例：降低第一次配置代理的门槛。
-        ListItem() {
-          Text($r('app.string.yt_proxy_example_hint'))
-            .fontSize(12)
-            .fontColor($r('app.color.yourtube_text_quaternary'))
-            .width('100%')
-            .padding({ left: 4, right: 4, top: 8 })
-        }
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_proxy_auth_optional') })
@@ -379,8 +394,8 @@ export struct OptionsNetworkPage {
             })
               .width('100%')
               .height(56)
-              .fontSize(15)
-              .fontColor($r('app.color.yourtube_text_primary'))
+              .fontSize($r('sys.float.Body_L'))
+              .fontColor($r('sys.color.font_primary'))
               .padding({ left: 16, right: 16 })
               .backgroundColor(Color.Transparent)
               .onChange((v: string) => {
@@ -399,8 +414,8 @@ export struct OptionsNetworkPage {
             })
               .width('100%')
               .height(56)
-              .fontSize(15)
-              .fontColor($r('app.color.yourtube_text_primary'))
+              .fontSize($r('sys.float.Body_L'))
+              .fontColor($r('sys.color.font_primary'))
               .padding({ left: 16, right: 16 })
               .type(InputType.Password)
               .backgroundColor(Color.Transparent)
@@ -416,17 +431,19 @@ export struct OptionsNetworkPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           Button(this.testing ? $r('app.string.yt_proxy_testing') : $r('app.string.yt_proxy_test'))
             .width('100%')
-            .height(48)
-            .fontSize(16)
-            .backgroundColor(this.themePrimary)
-            .fontColor(Color.White)
-            .borderRadius(16)
+            .height(44)
+            .fontSize($r('sys.float.Body_L'))
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor($r('sys.color.comp_background_tertiary'))
+            .fontColor($r('sys.color.font_primary'))
+            .borderRadius(22)
             .enabled(!this.testing)
+            .hoverEffect(HoverEffect.Highlight)
             .onClick(() => {
               this.persist();
               this.runProxyTest();
@@ -437,19 +454,11 @@ export struct OptionsNetworkPage {
         if (!(typeof this.testMessage === 'string' && this.testMessage.length === 0)) {
           ListItem() {
             Text(this.testMessage)
-              .fontSize(13)
-              .fontColor($r('app.color.yourtube_text_quaternary'))
+              .fontSize($r('sys.float.Body_S'))
+              .fontColor($r('sys.color.font_secondary'))
               .width('100%')
               .padding({ left: 4, right: 4 })
           }
-        }
-
-        ListItem() {
-          Text($r('app.string.yt_proxy_loopback_note'))
-            .fontSize(12)
-            .fontColor($r('app.color.yourtube_text_quaternary'))
-            .width('100%')
-            .padding({ left: 4, right: 4, top: 8, bottom: 16 })
         }
 
         ListItem() {

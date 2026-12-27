@@ -478,6 +478,13 @@ void MpvStreamBridge::AbortAllInFlight()
     }
 }
 
+void MpvStreamBridge::ResetErrorState()
+{
+    if (counters_) {
+        counters_->errorCategory.store(0);
+    }
+}
+
 StreamMetrics MpvStreamBridge::SnapshotMetrics() const
 {
     StreamMetrics m{};
@@ -490,6 +497,7 @@ StreamMetrics MpvStreamBridge::SnapshotMetrics() const
     if (counters_) {
         m.retryCount = counters_->retryCount.load();
         m.lastHttpStatus = counters_->lastHttpStatus.load();
+        m.errorCategory = counters_->errorCategory.load();
     }
     return m;
 }

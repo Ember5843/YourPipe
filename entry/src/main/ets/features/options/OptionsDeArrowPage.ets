@@ -59,17 +59,11 @@ export struct OptionsDeArrowPage {
 
   build() {
     List({ space: 6 }) {
-      ListItem() {
-        Text($r('app.string.yt_exp_da_desc'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
-          .padding({ left: 16, right: 16, top: 4, bottom: 8 })
-      }
-
-      ListItem() {
-        Column() {
+      ListItemGroup() {
+        ListItem() {
           PlaybackToggleRow({
             title: $r('app.string.yt_exp_da_title'),
+            subtitle: $r('app.string.yt_exp_da_desc'),
             isOn: this.cfg.deArrowEnabled,
             themeColor: this.themePrimary,
             transparentBackground: true,
@@ -81,21 +75,18 @@ export struct OptionsDeArrowPage {
             }
           })
         }
-        .width('100%')
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
       }
-      .padding({ left: 16, right: 16 })
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(SECTION_CARD_RADIUS)
+      .clip(true)
 
       if (this.cfg.deArrowEnabled) {
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_exp_da_title') })
         }
-        .padding({ left: 16, right: 16, top: 8 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_da_replace_titles'),
               isOn: this.cfg.deArrowTitles,
@@ -107,7 +98,9 @@ export struct OptionsDeArrowPage {
                 });
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_exp_da_thumbs'),
               subtitle: $r('app.string.yt_exp_da_thumbs_desc'),
@@ -120,12 +113,13 @@ export struct OptionsDeArrowPage {
                 });
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_da_limit'),
               options: this.limitOptions(),
               selectedIndex: this.limitIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const limit = EXP_DEARROW_LIMIT_VALUES[index] || 20;
@@ -134,12 +128,13 @@ export struct OptionsDeArrowPage {
                 });
               }
             })
-            Divider().color($r('app.color.yourtube_divider')).margin({ left: 16, right: 16 })
+          }
+
+          ListItem() {
             PlaybackSelectRow({
               title: $r('app.string.yt_exp_da_concurrency'),
               options: this.concurrencyOptions(),
               selectedIndex: this.concurrencyIndex(),
-              fontColor: this.themePrimary,
               transparentBackground: true,
               onChange: (index: number) => {
                 const concurrency = EXP_DEARROW_CONCURRENCY_VALUES[index] || 4;
@@ -149,43 +144,38 @@ export struct OptionsDeArrowPage {
               }
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
-        ListItem() {
-          Column() {
+        ListItemGroup() {
+          ListItem() {
             OptionItem({
               icon: $r('sys.symbol.arrow_counterclockwise'),
               title: $r('app.string.yt_exp_clear_cache'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               transparentBackground: true,
               showChevron: false,
               onClickAction: () => this.clearCache()
             })
           }
-          .width('100%')
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-          .clip(true)
         }
-        .padding({ left: 16, right: 16, top: 8 })
+        .backgroundColor($r('sys.color.comp_background_list_card'))
+        .borderRadius(SECTION_CARD_RADIUS)
+        .clip(true)
+        .margin({ top: 8 })
       }
 
       ListItem() {
-        Text($r('app.string.yt_exp_da_footer'))
-          .fontSize(11)
-          .fontColor($r('app.color.yourtube_text_disabled'))
-          .textAlign(TextAlign.Center)
-          .width('100%')
-          .padding({ left: 24, right: 24, top: 16, bottom: 24 })
+        Column().height(24)
       }
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4 })
+    .padding({ left: 16, right: 16, top: 8, bottom: 12 })
+    .edgeEffect(EdgeEffect.Spring)
+    .scrollBar(BarState.Off)
   }
 }

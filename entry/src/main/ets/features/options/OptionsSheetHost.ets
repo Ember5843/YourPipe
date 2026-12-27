@@ -5,6 +5,7 @@ import { LanguagePickerItem } from '../../common/components/LanguagePickerDialog
 import { LogPage } from '../../common/components/LogPage';
 import { AboutPage, OpenSourcePage, AiModelsPage, ChangelogPage } from '../../common/components/AboutPage';
 import { buildTitleMenu, buildSheetTitleBar } from '../../common/components/HdsTitleBar';
+import { MaterialUtil } from '../../common/utils/MaterialUtil';
 import { UIConfig, YourtubeDarkMode } from '../../common/AppState';
 import { COLOR_PRESETS } from '../../common/ThemeManager';
 import { PlaybackConfig, VideoQualityCap } from '../../common/PlaybackConfig';
@@ -185,12 +186,13 @@ export struct OptionsSheetHost {
       }
       .mode(NavigationMode.Stack)
       .navDestination(this.OptionsPageMap)
-      .titleMode(HdsNavigationTitleMode.MINI)
+      .titleMode(HdsNavigationTitleMode.MODAL)
       // 隐藏 HdsNavigation 自带的返回键：一级菜单（栈空）不需要返回，
       // 子页返回由 OptionsNavScaffold 的自定义 backIcon 承担
       .hideBackButton(true)
       .titleBar(buildSheetTitleBar({
         title: $r('app.string.yt_option_title'),
+        materialEffect: MaterialUtil.getSystemMaterialEffect(),
         onBack: this.optionsDepth > 0 ? () => {
           this.popOptionsPath();
         } : undefined,
@@ -560,9 +562,10 @@ struct OptionsNavScaffold {
     HdsNavDestination() {
       this.content()
     }
-    .titleMode(HdsNavDestinationTitleMode.MINI)
+    .titleMode(HdsNavDestinationTitleMode.MODAL)
     .titleBar(buildSheetTitleBar({
       title: this.title,
+      materialEffect: MaterialUtil.getSystemMaterialEffect(),
       onBack: () => {
         this.onBack();
       }

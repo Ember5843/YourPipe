@@ -11,7 +11,7 @@ import { LanguageManager } from '../common/LanguageManager';
 import { BackgroundTaskManager, AvPlayerController, LocalMediaProxy, PlayerState } from 'mediaservice';
 import { EnhancedLogger, PlaybackPreferences, ContextProvider } from 'mediaservice';
 import { AuthSessionManager, ChallengeCookies, YTCoreLogger, YoutubeJavaScriptPlayerManager,
-  YoutubePlayerClientConfig } from 'youtube_core';
+  YoutubePlayerClientConfig, getPlaybackAuthSnapshot } from 'youtube_core';
 import { AuthStateHelper } from '../common/AuthStateHelper';
 import { AppLogStore } from '../common/AppLogStore';
 import { PlaybackContinuationService } from '../features/player/PlaybackContinuationService';
@@ -23,6 +23,7 @@ import { WatchHistoryStore } from '../common/WatchHistoryStore';
 import { PlayerPresentation } from '../common/PlayerPresentation';
 import { YouTubePlayService } from '../features/player/YouTubePlayService';
 import { SabrWebViewPoTokenProvider } from '../features/player/SabrWebViewPoTokenProvider';
+import { SubtitleTranslationService } from '../features/player/translate/SubtitleTranslationService';
 import { PlaybackRestoreGuard } from '../common/PlaybackRestoreGuard';
 import { PLAYER_REVIVE_REQUEST_KEY } from '../common/PlayerReviveSignal';
 import type { EngineConfig, PlaybackPreferencesSnapshot } from 'mediaservice';
@@ -81,8 +82,26 @@ export default class EntryAbility extends UIAbility {
         return snapshot;
       });
       // 注入字幕认证头提供者：tlang 自动翻译需要登录态 Cookie + SAPISIDHASH。
+      // Use the CURRENT SOURCE's captured auth snapshot, not the live global
+      // state: toggling playback auth while an old source is playing must not
+      // mix new credentials into the old video's subtitle request.
       AvPlayerController.setSubtitleAuthHeaderProvider(async () => {
         const authHeaders: Record<string, string> = {};
+        const ctxKey = PlayerSession.getInstance().getCurrentAuthContextKey();
+        const snapshot = ctxKey.length > 0 ? getPlaybackAuthSnapshot(ctxKey) : undefined;
+        if (snapshot) {
+          if (!snapshot.hasWebAuth) {
+            return authHeaders;
+          }
+          if (snapshot.webCookie.length > 0) {
+            authHeaders['Cookie'] = snapshot.webCookie;
+          }
+          const authz = await snapshot.getWebAuthorizationHeader();
+          if (authz && authz.length > 0) {
+            authHeaders['Authorization'] = authz;
+          }
+          return authHeaders;
+        }
         const mgr = AuthSessionManager.getInstance();
         if (!mgr) {
           return authHeaders;
@@ -102,16 +121,35 @@ export default class EntryAbility extends UIAbility {
         if (!videoId || videoId.length === 0) {
           return undefined;
         }
-        const visitorData = YoutubeJavaScriptPlayerManager.getSessionVisitorData() || '';
+        const ctxKey = PlayerSession.getInstance().getCurrentAuthContextKey();
+        const visitorData = YoutubeJavaScriptPlayerManager.getSessionVisitorData(
+          undefined, ctxKey.length > 0 ? ctxKey : undefined) || '';
         if (visitorData.length === 0) {
           return undefined;
         }
         try {
-          return await SabrWebViewPoTokenProvider.getInstance().getDashPoToken(visitorData, videoId);
+          return await SabrWebViewPoTokenProvider.getInstance().getDashPoToken(
+            visitorData, videoId, ctxKey.length > 0 ? ctxKey : undefined);
         } catch (e) {
           logger.warn(`subtitle PoToken provider failed video=${videoId}: ${(e as Error).message || e}`);
           return undefined;
         }
+      });
+      // 注入 tlang 429 降级处理器：未登录/共享 IP 命中 tlang 429 时自动改拉原生轨 + 客户端多路翻译，彻底绕开限流。
+      AvPlayerController.setSubtitleTlangFallbackHandler(async (
+        controller,
+        videoId,
+        failedTlangUrl,
+        tracks,
+        isSecondary
+      ): Promise<boolean> => {
+        return SubtitleTranslationService.getInstance().translateFallbackForTlang(
+          controller,
+          videoId,
+          failedTlangUrl,
+          tracks,
+          isSecondary
+        );
       });
       // 注入 MPV 引擎配置提供者
       AvPlayerController.setEngineConfigProvider(() => {
@@ -131,14 +169,17 @@ export default class EntryAbility extends UIAbility {
       AuthSessionManager.init(this.context);
       ChallengeCookies.init(this.context);
       // 凭据内部失效路径（invalid_grant / 服务端清除 SID 等）也触发状态刷新。
-      AuthSessionManager.setAuthStateChangeListener(() => AuthStateHelper.refresh());
-      AuthStateHelper.refresh();
+      AuthSessionManager.setAuthStateChangeListener(() => {
+        AvPlayerController.clearTlangRateLimit();
+        AuthStateHelper.refresh();
+      });
       // Stream client per-state settings (Options → 播放端点): guest default
-      // visionos, signed-in default mweb; reconcile picks the
-      // configured client for the current auth state.
+      // visionos, signed-in default mweb. Configure BEFORE the first refresh so
+      // the initial context key is captured against the reconciled endpoint
+      // (refresh() itself reconciles, so no refresh-before-reconcile drift).
       const pbConfig = AppStorage.get<PlaybackConfig>('playbackConfig') ?? new PlaybackConfig();
       YoutubePlayerClientConfig.setConfiguredClients(pbConfig.guestPlayerClient, pbConfig.authPlayerClient);
-      AuthStateHelper.reconcilePlaybackClient();
+      AuthStateHelper.refresh();
       // 注入 EnhancedLogger sink，覆盖所有 mediaservice 调用
       EnhancedLogger.setSink((level, tag, message) => {
         AppLogStore.push(level, tag, message);

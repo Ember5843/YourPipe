@@ -6,7 +6,8 @@ export {
   AvPlayerController,
   SubtitleErrorKind,
   SubtitleErrorListener,
-  SubtitlePoTokenProvider
+  SubtitlePoTokenProvider,
+  SubtitleTlangFallbackHandler
 } from './src/main/ets/controller/AvPlayerController';
 export { LocalMediaProxy } from './src/main/ets/controller/LocalMediaProxy';
 export { sabrSessionStore } from './src/main/ets/sabr/SabrSessionStore';

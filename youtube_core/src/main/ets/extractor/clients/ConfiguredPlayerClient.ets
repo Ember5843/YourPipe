@@ -7,11 +7,20 @@ import { YTCoreLogger } from '../../common/YTCoreLogger';
 import { generateContentPlaybackNonce, generateTParameter } from '../../common/YoutubeParsingHelper';
 import { YouTubeHttpClient } from '../../network/YouTubeHttpClient';
 import { SessionIdentityManager } from '../identity/SessionIdentityManager';
+import { currentSabrAuthContextKey } from '../identity/SabrAuthContext';
+import { AuthContextStaleError } from '../../auth/AuthExpiredError';
+import { PoTokenUnavailableError } from '../YouTubeExceptions';
 
 const logger = YTCoreLogger.getInstance('ConfiguredPlayerClient');
 
-/** Hard cap for the player PoToken hook — extraction must never wait on BotGuard. */
+/**
+ * Single bounded budget for one player-request PoToken wait. Warm runtime is
+ * an instant cache hit; on timeout SABR-capable clients fail fast into the
+ * orchestrator's one-shot token-free endpoint fallback instead of waiting
+ * again on a second extraction/retry (the old 5s/15s double-wait path).
+ */
 const PLAYER_PO_TOKEN_TIMEOUT_MS = 5000;
+const SABR_PLAYER_PO_TOKEN_TIMEOUT_MS = PLAYER_PO_TOKEN_TIMEOUT_MS;
 
 interface PlayerIdentity {
   key: YoutubePlayerClientKey;
@@ -29,6 +38,11 @@ interface PlayerIdentity {
  * All clients POST www.youtube.com/youtubei/v1/player with signatureTimestamp.
  */
 export class ConfiguredPlayerClient {
+  /** mweb / web_safari feed the SABR/UMP rail, which refuses to start unattested. */
+  static isSabrCapable(key: YoutubePlayerClientKey): boolean {
+    return key === 'mweb' || key === 'web_safari';
+  }
+
   static identity(key: YoutubePlayerClientKey): PlayerIdentity {
     switch (key) {
       case 'android_vr':
@@ -200,26 +214,46 @@ export class ConfiguredPlayerClient {
     // tv_samsung follows the same rule — upstream never pots TVHTML5).
     // A missing/slow/failed hook never blocks extraction.
     const isTokenFreeTvClient = key === 'tv_downgraded' || key === 'tv_samsung';
+    let playerPoToken: string | undefined = undefined;
     if (!isTokenFreeTvClient) {
-      const identityVisitorData = SessionIdentityManager.current()?.visitorData || '';
+      const ctxKey = ctx.authContextKey && ctx.authContextKey.length > 0
+        ? ctx.authContextKey : currentSabrAuthContextKey();
+      const identityVisitorData = SessionIdentityManager.current(ctxKey)?.visitorData || '';
       if (identityVisitorData) {
         client['visitorData'] = identityVisitorData;
       }
-      let playerPoToken: string | undefined = undefined;
       try {
         playerPoToken = await withTimeoutMs(
           SessionIdentityManager.getPlayerPoToken(
-            id.clientName, id.clientVersion, id.userAgent, ctx.videoId),
-          PLAYER_PO_TOKEN_TIMEOUT_MS);
+            id.clientName, id.clientVersion, id.userAgent, ctx.videoId, ctxKey,
+            ConfiguredPlayerClient.isSabrCapable(key)),
+          ConfiguredPlayerClient.isSabrCapable(key)
+            ? SABR_PLAYER_PO_TOKEN_TIMEOUT_MS : PLAYER_PO_TOKEN_TIMEOUT_MS);
       } catch (e) {
+        if (e instanceof AuthContextStaleError) {
+          throw e;
+        }
         logger.warn(`[${key}] player PoToken hook failed: ${String(e)}`);
       }
       if (playerPoToken) {
+        // The mint may have re-pinned the identity (BotGuard home bootstrap).
+        // The body must carry the SAME visitorData the token was minted against.
+        const mintedVisitorData = SessionIdentityManager.current(ctxKey)?.visitorData || '';
+        if (mintedVisitorData) {
+          client['visitorData'] = mintedVisitorData;
+        }
         payload['serviceIntegrityDimensions'] = {
           'poToken': playerPoToken
         } as Record<string, Object>;
         logger.info(`[${key}] player PoToken applied len=${playerPoToken.length} `
-          + `hasVisitorData=${identityVisitorData.length > 0}`);
+          + `hasVisitorData=${mintedVisitorData.length > 0} ctx=${ctxKey}`);
+      } else if (ConfiguredPlayerClient.isSabrCapable(key)) {
+        // SABR/UMP refuses to start unattested (PipePipe SabrSessionHelper
+        // parity). Fail during extraction so the caller can fall back once to
+        // a token-free endpoint instead of building an unplayable SABR lease.
+        logger.warn(`[${key}] player PoToken unavailable for SABR-capable client ctx=${ctxKey}`);
+        throw new PoTokenUnavailableError(
+          `player PoToken unavailable client=${key} ctx=${ctxKey}`, ctxKey);
       } else {
         logger.debug(`[${key}] player PoToken unavailable, sending without integrity dimensions`);
       }
@@ -244,7 +278,8 @@ export class ConfiguredPlayerClient {
 
     const url = `${ClientsConstants.YOUTUBEI_V1_URL}player?prettyPrint=false`;
     try {
-      const response = await httpClient.postJson(url, payload, headers, webAuth, tvAuth);
+      const response = await httpClient.postJson(
+        url, payload, headers, webAuth, tvAuth, ctx.authSnapshot);
       if (!response || response.responseCode !== 200 || !response.result) {
         logger.warn(`[${key}] stream player HTTP ${response?.responseCode} webAuth=${webAuth} tvAuth=${tvAuth}`);
         return undefined;
@@ -258,7 +293,13 @@ export class ConfiguredPlayerClient {
         streamingData: pr.streamingData,
         cpn: cpn,
         sourceClient: key,
-        playerResponse: pr
+        playerResponse: pr,
+        playerPoToken: playerPoToken,
+        // Carry forward what this request actually used (PipePipe
+        // YoutubePlayerRequest): the media token / SABR session must stay on
+        // the same identity + client version, not on a later re-pin.
+        playerVisitorData: (client['visitorData'] as string | undefined) ?? undefined,
+        playerClientVersion: id.clientVersion
       };
       const sd = pr.streamingData;
       logger.info(`[${key}] status=${pr.playabilityStatus?.status || '(none)'} `
@@ -298,7 +339,9 @@ export class ConfiguredPlayerClient {
       'gl': ctx.gl,
       'utcOffsetMinutes': 0
     };
-    const visitorData = SessionIdentityManager.current()?.visitorData
+    const visitorData = SessionIdentityManager.current(
+      ctx.authContextKey && ctx.authContextKey.length > 0
+        ? ctx.authContextKey : currentSabrAuthContextKey())?.visitorData
       || ctx.visitorData || '';
     if (visitorData.length > 0) {
       client['visitorData'] = visitorData;
@@ -330,7 +373,8 @@ export class ConfiguredPlayerClient {
     const url = `${ClientsConstants.YOUTUBEI_V1_GAPIS_URL}player?prettyPrint=false`
       + `&t=${generateTParameter()}&id=${ctx.videoId}`;
     try {
-      const response = await httpClient.postJson(url, payload, headers, useWebAuth, false);
+      const response = await httpClient.postJson(
+        url, payload, headers, useWebAuth, false, ctx.authSnapshot);
       if (!response || response.responseCode !== 200 || !response.result) {
         logger.warn(`[visionos] stream player HTTP ${response?.responseCode} webAuth=${useWebAuth}`);
         return undefined;
@@ -396,7 +440,9 @@ export class ConfiguredPlayerClient {
     };
     // Same pinned-identity policy as fetchVisionOs: reuse the session value
     // when present, omit the field otherwise (no visitor_id RTT).
-    const visitorData = SessionIdentityManager.current()?.visitorData
+    const visitorData = SessionIdentityManager.current(
+      ctx.authContextKey && ctx.authContextKey.length > 0
+        ? ctx.authContextKey : currentSabrAuthContextKey())?.visitorData
       || ctx.visitorData || '';
     if (visitorData.length > 0) {
       client['visitorData'] = visitorData;

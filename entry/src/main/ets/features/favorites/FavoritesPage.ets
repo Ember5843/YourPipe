@@ -1,5 +1,6 @@
 import { AppLog } from '../../common/AppLog';
-import { TITLE_BAR_HEIGHT } from '../../common/components/MediaCardTokens';
+import { FONT_SUBTITLE_S, MEDIA_CARD_RADIUS, TITLE_BAR_HEIGHT } from '../../common/components/MediaCardTokens';
+import { DEFAULT_THEME_PRIMARY } from '../../common/ThemeColorUtil';
 import { AuthAccountStatus, VideoItem } from 'youtube_core';
 import { PlaylistItem, StoredLocalQueue } from '../../common/PlaylistModel';
 import { SearchPlaylistItem } from 'youtube_core';
@@ -31,7 +32,7 @@ class MergedPlaylistEntry {
 
 @Component
 export struct FavoritesPage {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   @StorageLink('favorites') favorites: VideoItem[] = [];
   @StorageLink('playlists') playlists: PlaylistItem[] = [];
   @StorageLink('localQueues') localQueues: StoredLocalQueue[] = [];
@@ -50,11 +51,6 @@ export struct FavoritesPage {
   @State accountPlaylistsError: string = '';
 
   aboutToAppear(): void {
-    this.loadOverviews();
-    this.loadAccountPlaylists();
-  }
-
-  aboutToShow(): void {
     this.loadOverviews();
     this.loadAccountPlaylists();
   }
@@ -108,7 +104,7 @@ export struct FavoritesPage {
       '',
       item.coverUrl || '',
       '',
-      '#CCCCCC'
+      ''
     );
   }
 
@@ -127,7 +123,7 @@ export struct FavoritesPage {
       countText,
       cover,
       '',
-      '#CCCCCC'
+      ''
     );
   }
 
@@ -154,7 +150,7 @@ export struct FavoritesPage {
         countText,
         coverUrl,
         '',
-        '#CCCCCC'
+        ''
       );
     } catch (err) {
       logger.error('fetchOverview failed:', JSON.stringify(err));
@@ -298,8 +294,10 @@ export struct FavoritesPage {
       }
       .width('100%')
       .padding(12)
-      .backgroundColor($r('app.color.yourtube_bg_surface'))
-      .borderRadius(12)
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .borderRadius(MEDIA_CARD_RADIUS)
+      .hoverEffect(HoverEffect.Highlight)
+      .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
       .onClick(() => {
         this.actionHub.openSubscriptionFeed();
       })
@@ -316,25 +314,27 @@ export struct FavoritesPage {
       // 收藏的视频部分
       ListItem() {
         Text($r('app.string.yt_fav_videos_title'))
-          .fontSize(20)
+          .fontSize(FONT_SUBTITLE_S)
           .fontColor($r('app.color.yourtube_text_primary'))
           .fontWeight(FontWeight.Medium)
-          .margin({ top: 16, bottom: 12 })
-          .padding({ left: 16, right: 16 })
+          .margin({ top: 16, bottom: 8 })
+          .padding({ left: 4, right: 4 })
           .width('100%')
       }
 
       if (!this.favorites || this.favorites.length === 0) {
         ListItem() {
-          Column() {
+          Column({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.heart'))
+              .fontSize(36)
+              .fontColor([$r('app.color.yourtube_text_disabled')])
             Text($r('app.string.yt_empty_no_fav_videos'))
               .fontSize(14)
               .fontColor($r('app.color.yourtube_text_secondary'))
-              .margin({ top: 20 })
           }
           .width('100%')
           .alignItems(HorizontalAlign.Center)
-          .padding({ bottom: 24 })
+          .padding({ top: 24, bottom: 24 })
         }
       } else {
         if (this.uiConfig.homeLayoutMode === 'grid') {
@@ -399,11 +399,11 @@ export struct FavoritesPage {
       // 播放列表部分（账号库 + 收藏 + 本地，去重合并）
       ListItem() {
         Text($r('app.string.yt_tab_playlists'))
-          .fontSize(20)
+          .fontSize(FONT_SUBTITLE_S)
           .fontColor($r('app.color.yourtube_text_primary'))
           .fontWeight(FontWeight.Medium)
-          .margin({ top: 24, bottom: 12 })
-          .padding({ left: 16, right: 16 })
+          .margin({ top: 20, bottom: 8 })
+          .padding({ left: 4, right: 4 })
           .width('100%')
       }
 
@@ -412,20 +412,24 @@ export struct FavoritesPage {
           Text(this.accountPlaylistsError)
             .fontSize(12)
             .fontColor($r('app.color.yourtube_text_hint'))
-            .padding({ left: 16, right: 16, bottom: 8 })
+            .padding({ left: 4, right: 4, bottom: 8 })
             .width('100%')
         }
       }
 
       if (this.getMergedPlaylists().length === 0) {
         ListItem() {
-          Text($r('app.string.yt_empty_no_playlists'))
-            .fontSize(14)
-            .fontColor($r('app.color.yourtube_text_secondary'))
-            .margin({ top: 20 })
-            .width('100%')
-            .textAlign(TextAlign.Center)
-            .padding({ bottom: 24 })
+          Column({ space: 10 }) {
+            SymbolGlyph($r('sys.symbol.music_note_list'))
+              .fontSize(36)
+              .fontColor([$r('app.color.yourtube_text_disabled')])
+            Text($r('app.string.yt_empty_no_playlists'))
+              .fontSize(14)
+              .fontColor($r('app.color.yourtube_text_secondary'))
+          }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+          .padding({ top: 24, bottom: 24 })
         }
       } else {
         ForEach(this.getMergedPlaylists(), (entry: MergedPlaylistEntry) => {

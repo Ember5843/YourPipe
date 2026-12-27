@@ -179,6 +179,18 @@ const AI_PROVIDER_ITEMS: AiProviderItem[] = [
 
 const CHANGELOG: ChangelogEntry[] = [
   {
+    version: '0.7.3', date: '2026-12-27',
+    changes: [
+      $r('app.string.yt_changelog_0_7_3_1'),
+      $r('app.string.yt_changelog_0_7_3_2'),
+      $r('app.string.yt_changelog_0_7_3_3'),
+      $r('app.string.yt_changelog_0_7_3_4'),
+      $r('app.string.yt_changelog_0_7_3_5'),
+      $r('app.string.yt_changelog_0_7_3_6'),
+      $r('app.string.yt_changelog_0_7_3_7'),
+    ],
+  },
+  {
     version: '0.7.2', date: '2026-11-26',
     changes: [
       $r('app.string.yt_changelog_0_7_2_1'),

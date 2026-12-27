@@ -11,8 +11,7 @@ import {
   AuthAccountStatus,
   AuthSessionManager,
   AuthStage,
-  CookieAuthCredential,
-  YoutubePlayerClientConfig
+  CookieAuthCredential
 } from 'youtube_core';
 import { DataBackupManager, BackupError } from '../../common/DataBackupManager';
 import { BackupItemKey, AppBackupData, ALL_BACKUP_ITEM_KEYS } from '../../common/model/BackupModels';
@@ -48,9 +47,7 @@ interface OptionsDataAccountPageParams {
 export struct OptionsDataAccountPage {
   @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
-  @StorageLink('authStatus') @Watch('onAuthStatusChanged') authStatus: AuthAccountStatus = new AuthAccountStatus();
-  @StorageLink('optionsHighlightKey') optionsHighlightKey: string = '';
-  @State private forceShowPlaybackAuthBubble: boolean = false;
+  @StorageLink('authStatus') authStatus: AuthAccountStatus = new AuthAccountStatus();
 
   @Prop params: OptionsDataAccountPageParams = {
     onLoginClick: () => {},
@@ -77,60 +74,9 @@ export struct OptionsDataAccountPage {
   private pendingRestoreBackup: AppBackupData | null = null;
   private cookieImportGeneration: number = 0;
 
-  aboutToAppear(): void {
-    this.syncPlaybackAuthCoachBubble();
-  }
-
   aboutToDisappear(): void {
     this.cookieImportGeneration++;
     this.isVerifyingCookie = false;
-    this.forceShowPlaybackAuthBubble = false;
-  }
-
-  onAuthStatusChanged(): void {
-    this.syncPlaybackAuthCoachBubble();
-  }
-
-  private syncPlaybackAuthCoachBubble(): void {
-    if (!this.isAuthActive()) {
-      this.forceShowPlaybackAuthBubble = false;
-      return;
-    }
-    if (this.optionsHighlightKey === 'playback_auth') {
-      this.forceShowPlaybackAuthBubble = true;
-      return;
-    }
-    if (PreferencesStore.getString('cfg_coach_playback_auth_shown', 'false') !== 'true') {
-      this.forceShowPlaybackAuthBubble = true;
-    }
-  }
-
-  private markPlaybackAuthCoachSeen(): void {
-    this.forceShowPlaybackAuthBubble = false;
-    if (this.optionsHighlightKey === 'playback_auth') {
-      this.optionsHighlightKey = '';
-    }
-    PreferencesStore.setString('cfg_coach_playback_auth_shown', 'true');
-  }
-
-  private getActiveUserDataSummary(): ResourceStr {
-    if (!this.hasCredential()) {
-      return $r('app.string.yt_auth_status_data_local');
-    }
-    if (!this.isAuthActive()) {
-      return $r('app.string.yt_auth_status_data_incognito');
-    }
-    return this.isUseAuthForUserDataActive()
-      ? $r('app.string.yt_auth_status_data_account')
-      : $r('app.string.yt_auth_status_data_local');
-  }
-
-  private getActivePlaybackSummary(): ResourceStr {
-    const endpoint = YoutubePlayerClientConfig.getYoutubePlayerClient();
-    const playbackAuth = this.isAuthActive() && this.isUseAuthForPlaybackActive();
-    return playbackAuth
-      ? $r('app.string.yt_auth_status_play_account', endpoint)
-      : $r('app.string.yt_auth_status_play_guest', endpoint);
   }
 
   private hasCredential(): boolean {
@@ -359,7 +305,6 @@ export struct OptionsDataAccountPage {
       if (result.ok) {
         session.saveCookieCredential(credential);
         AuthStateHelper.refresh();
-        AuthStateHelper.reconcilePlaybackClient();
         this.cookieInput = '';
         this.showCookieImport = false;
         this.cookieImportMessage = result.detail;
@@ -386,7 +331,6 @@ export struct OptionsDataAccountPage {
     }
     AuthSessionManager.getInstance()?.setAuthEnabled(enabled);
     AuthStateHelper.refresh();
-    AuthStateHelper.reconcilePlaybackClient();
     this.params.onAuthChanged();
   }
 
@@ -407,7 +351,6 @@ export struct OptionsDataAccountPage {
   private onUseAuthForPlaybackToggle(enabled: boolean): void {
     AuthSessionManager.getInstance()?.setUseAuthForPlayback(enabled);
     AuthStateHelper.refresh();
-    AuthStateHelper.reconcilePlaybackClient();
     this.params.onAuthChanged();
   }
 
@@ -417,7 +360,6 @@ export struct OptionsDataAccountPage {
     // would otherwise re-detect (and re-save) the previous account.
     AuthStateHelper.clearWebViewCookies('sign-out');
     AuthStateHelper.refresh();
-    AuthStateHelper.reconcilePlaybackClient();
     this.params.onAuthChanged();
   }
 
@@ -632,54 +574,6 @@ export struct OptionsDataAccountPage {
     Column() {
       List({ space: 6 }) {
         ListItem() {
-          Column({ space: 8 }) {
-            Row({ space: 6 }) {
-              SymbolGlyph($r('sys.symbol.info_circle_fill'))
-                .fontSize(15)
-                .fontColor([this.themePrimary])
-              Text($r('app.string.yt_auth_status_card_title'))
-                .fontSize(13)
-                .fontWeight(FontWeight.Bold)
-                .fontColor($r('sys.color.font_primary'))
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Center)
-
-            Row({ space: 8 }) {
-              Text($r('app.string.yt_auth_status_data_label'))
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.font_secondary'))
-              Text(this.getActiveUserDataSummary())
-                .fontSize(12)
-                .fontColor($r('sys.color.font_primary'))
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-
-            Row({ space: 8 }) {
-              Text($r('app.string.yt_auth_status_playback_label'))
-                .fontSize(12)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('sys.color.font_secondary'))
-              Text(this.getActivePlaybackSummary())
-                .fontSize(12)
-                .fontColor(this.isAuthActive() && this.isUseAuthForPlaybackActive()
-                  ? this.themePrimary : $r('sys.color.font_primary'))
-                .layoutWeight(1)
-            }
-            .width('100%')
-            .alignItems(VerticalAlign.Top)
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-          .backgroundColor($r('sys.color.comp_background_list_card'))
-          .borderRadius(SECTION_CARD_RADIUS)
-        }
-        .padding({ left: 0, right: 0, bottom: 2 })
-
-        ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_account') })
         }
         .padding({ left: 0, right: 0 })
@@ -692,7 +586,7 @@ export struct OptionsDataAccountPage {
                 icon: $r('sys.symbol.person_crop_circle_fill'),
                 title: $r('app.string.yt_google_web_sign_in'),
                 subtitle: $r('app.string.yt_google_web_sign_in_subtitle'),
-                iconColor: this.themePrimary,
+                iconColor: $r('sys.color.icon_primary'),
                 showChevron: true,
                 transparentBackground: true,
                 clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
@@ -707,7 +601,7 @@ export struct OptionsDataAccountPage {
                 icon: $r('sys.symbol.qrcode'),
                 title: $r('app.string.yt_device_qr_sign_in'),
                 subtitle: $r('app.string.yt_device_qr_sign_in_subtitle'),
-                iconColor: this.themePrimary,
+                iconColor: $r('sys.color.icon_primary'),
                 showChevron: true,
                 transparentBackground: true,
                 clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
@@ -724,7 +618,7 @@ export struct OptionsDataAccountPage {
                 icon: $r('sys.symbol.doc_plaintext'),
                 title: this.showCookieImport ? $r('app.string.yt_cookie_collapse') : $r('app.string.yt_cookie_sign_in'),
                 subtitle: $r('app.string.yt_cookie_import_subtitle'),
-                iconColor: this.themePrimary,
+                iconColor: $r('sys.color.icon_primary'),
                 showChevron: !this.showCookieImport,
                 transparentBackground: true,
                 clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
@@ -740,8 +634,8 @@ export struct OptionsDataAccountPage {
               ListItem() {
                 Column({ space: 10 }) {
                   Text($r('app.string.yt_cookie_import_help'))
-                    .fontSize(12)
-                    .fontColor($r('app.color.yourtube_text_hint'))
+                    .fontSize($r('sys.float.Body_S'))
+                    .fontColor($r('sys.color.font_secondary'))
                     .width('100%')
 
                   TextArea({
@@ -750,7 +644,7 @@ export struct OptionsDataAccountPage {
                   })
                     .height(140)
                     .width('100%')
-                    .fontSize(12)
+                    .fontSize($r('sys.float.Body_S'))
                     .padding(10)
                     .borderRadius(12)
                     .backgroundColor($r('sys.color.comp_background_tertiary'))
@@ -761,10 +655,10 @@ export struct OptionsDataAccountPage {
 
                   if (this.cookieImportMessage.length > 0) {
                     Text(this.cookieImportMessage)
-                      .fontSize(12)
+                      .fontSize($r('sys.float.Body_S'))
                       .fontColor(this.cookieImportSuccess
                         ? this.themePrimary
-                        : $r('app.color.yourtube_text_secondary'))
+                        : $r('sys.color.font_secondary'))
                       .width('100%')
                   }
 
@@ -775,8 +669,8 @@ export struct OptionsDataAccountPage {
                         .height(18)
                         .color(this.themePrimary)
                       Text($r('app.string.yt_cookie_verifying'))
-                        .fontSize(13)
-                        .fontColor($r('app.color.yourtube_text_secondary'))
+                        .fontSize($r('sys.float.Body_M'))
+                        .fontColor($r('sys.color.font_secondary'))
                     }
                     .width('100%')
                     .justifyContent(FlexAlign.Center)
@@ -785,7 +679,7 @@ export struct OptionsDataAccountPage {
                     Button($r('app.string.yt_cookie_import_confirm'))
                       .height(44)
                       .width('100%')
-                      .fontSize(15)
+                      .fontSize($r('sys.float.Body_L'))
                       .fontWeight(FontWeight.Medium)
                       .backgroundColor(this.themePrimary)
                       .fontColor(Color.White)
@@ -802,7 +696,7 @@ export struct OptionsDataAccountPage {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .borderRadius(SECTION_CARD_RADIUS)
           .clip(true)
-          .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+          .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
         } else {
           // Logged in: switch for auth-enabled (private browsing when off)
           ListItemGroup() {
@@ -840,15 +734,11 @@ export struct OptionsDataAccountPage {
                   title: $r('app.string.yt_option_auth_use_for_playback'),
                   subtitle: $r('app.string.yt_option_auth_use_for_playback_subtitle'),
                   helpText: $r('app.string.yt_help_auth_playback'),
-                  forceShowPopup: this.forceShowPlaybackAuthBubble,
                   isOn: this.isUseAuthForPlaybackActive(),
                   themeColor: this.themePrimary,
                   transparentBackground: true,
                   onChange: (val: boolean) => {
                     this.onUseAuthForPlaybackToggle(val);
-                  },
-                  onPopupClosed: () => {
-                    this.markPlaybackAuthCoachSeen();
                   }
                 })
               }
@@ -857,15 +747,18 @@ export struct OptionsDataAccountPage {
           .backgroundColor($r('sys.color.comp_background_list_card'))
           .borderRadius(SECTION_CARD_RADIUS)
           .clip(true)
-          .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+          .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
           ListItem() {
             Button($r('app.string.yt_option_sign_out'))
-              .height(42)
+              .height(44)
               .width('100%')
-              .fontSize(15)
-              .fontColor(Color.White)
-              .backgroundColor(this.themePrimary)
+              .fontSize($r('sys.float.Body_L'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.warning'))
+              .backgroundColor($r('sys.color.comp_background_tertiary'))
+              .borderRadius(22)
+              .hoverEffect(HoverEffect.Highlight)
               .onClick(() => {
                 this.confirmSignOut();
               })
@@ -885,7 +778,6 @@ export struct OptionsDataAccountPage {
                 title: $r('app.string.yt_setting_home_feed_after_login'),
                 options: this.getHomeFeedStyleOptions(),
                 selectedIndex: this.getHomeFeedStyleIndex(),
-                fontColor: this.themePrimary,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   this.applyHomeFeedStyle(index);
@@ -920,7 +812,7 @@ export struct OptionsDataAccountPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_sub_feed_title') })
@@ -959,7 +851,7 @@ export struct OptionsDataAccountPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_privacy') })
@@ -970,7 +862,6 @@ export struct OptionsDataAccountPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_option_record_history'),
-              subtitle: $r('app.string.yt_option_record_history_subtitle'),
               isOn: this.recordHistoryEnabled,
               themeColor: this.themePrimary,
               transparentBackground: true,
@@ -985,8 +876,7 @@ export struct OptionsDataAccountPage {
             OptionItem({
               icon: $r('sys.symbol.trash'),
               title: $r('app.string.yt_option_clear_history'),
-              subtitle: $r('app.string.yt_option_clear_history_subtitle'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.warning'),
               clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
               transparentBackground: true,
               onClickAction: () => { this.confirmClearHistory(); }
@@ -996,7 +886,7 @@ export struct OptionsDataAccountPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_data_management') })
@@ -1009,7 +899,7 @@ export struct OptionsDataAccountPage {
               icon: $r('sys.symbol.share'),
               title: $r('app.string.yt_option_export_data'),
               subtitle: $r('app.string.yt_option_export_data_subtitle'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
               transparentBackground: true,
               onClickAction: () => { this.openExportPicker(); }
@@ -1021,7 +911,7 @@ export struct OptionsDataAccountPage {
               icon: $r('sys.symbol.download_fill'),
               title: $r('app.string.yt_option_restore_data'),
               subtitle: $r('app.string.yt_option_restore_data_subtitle'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
               transparentBackground: true,
               onClickAction: () => { this.openRestoreFilePicker(); }
@@ -1031,7 +921,7 @@ export struct OptionsDataAccountPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_option_recovery') })
@@ -1043,8 +933,7 @@ export struct OptionsDataAccountPage {
             OptionItem({
               icon: $r('sys.symbol.arrow_counterclockwise_clock'),
               title: $r('app.string.yt_option_reset_settings'),
-              subtitle: $r('app.string.yt_option_reset_settings_subtitle'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.icon_primary'),
               clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
               transparentBackground: true,
               onClickAction: () => { this.params.onResetSettings(); }
@@ -1056,7 +945,7 @@ export struct OptionsDataAccountPage {
               icon: $r('sys.symbol.trash'),
               title: $r('app.string.yt_option_clear_all_data'),
               subtitle: $r('app.string.yt_option_clear_all_data_subtitle'),
-              iconColor: this.themePrimary,
+              iconColor: $r('sys.color.warning'),
               clickEffectEnabled: customAnimationUtil.isClickEffect(this.uiConfig),
               transparentBackground: true,
               onClickAction: () => { this.params.onClearAllData(); }
@@ -1066,7 +955,7 @@ export struct OptionsDataAccountPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 52, endMargin: 16 })
       }
       .width('100%')
       .layoutWeight(1)

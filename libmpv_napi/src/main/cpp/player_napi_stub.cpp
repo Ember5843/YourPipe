@@ -212,6 +212,11 @@ napi_value RegisterHlsStream(napi_env env, napi_callback_info /*info*/)
     return MakeString(env, "");
 }
 
+napi_value ResetStreamErrors(napi_env env, napi_callback_info /*info*/)
+{
+    return Undefined(env);
+}
+
 napi_value GetStreamMetrics(napi_env env, napi_callback_info /*info*/)
 {
     napi_value obj = MakeEmptyObject(env);
@@ -219,6 +224,7 @@ napi_value GetStreamMetrics(napi_env env, napi_callback_info /*info*/)
     SetNamedDouble(env, obj, "totalBytesRead", 0);
     SetNamedInt(env, obj, "retryCount", 0);
     SetNamedInt(env, obj, "lastHttpStatus", 0);
+    SetNamedInt(env, obj, "errorCategory", 0);
     return obj;
 }
 
@@ -266,6 +272,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"unregisterStream", nullptr, NoopPlayer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"updateStreamProxy", nullptr, NoopPlayer, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"abortAllStreams", nullptr, NoopPlayer, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"resetStreamErrors", nullptr, ResetStreamErrors, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"getStreamMetrics", nullptr, GetStreamMetrics, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
 

@@ -23,7 +23,8 @@ import { AICaptionComponent, AICaptionController, AICaptionOptions } from '@kit.
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { Logger, CommonConstants, secondToTime } from 'mediaservice';
 import { ThemeColorUtil } from '../../../common/ThemeColorUtil';
-import { MaterialUtil } from '../../../common/utils/MaterialUtil';
+import { DisableImmersiveMaterialModifier, MaterialUtil } from '../../../common/utils/MaterialUtil';
+import { CoverAmbientColorService, CoverAmbientPalette } from '../../../common/utils/CoverAmbientColorService';
 import { UIConfig } from '../../../common/AppState';
 import {
   AvPlayerController,
@@ -37,27 +38,9 @@ import {
   SubtitleTrack,
   SubtitleErrorKind,
   HeatmapPoint,
-  StoryboardInfo,
-  PlaybackStats
+  StoryboardInfo
 } from 'mediaservice';
-import {
-  StreamStatsLabels,
-  resolveStreamStatsLabels,
-  formatTransportSummary,
-  formatHwdec,
-  formatColorInfo,
-  formatFrameRateSummary,
-  formatAvSync,
-  getAvSyncSeverity,
-  formatDroppedFrames,
-  formatBufferSummary,
-  formatSpeedBps,
-  formatBitrateBps,
-  formatAudioChannelsShort,
-  formatAudioFxSummary,
-  buildDiagnosticReport,
-  copyDiagnosticsToClipboard
-} from '../StreamStatsFormatter';
+import { PlayerStatsHud } from './PlayerStatsHud';
 import { PlayerEnvironmentService } from '../PlayerEnvironmentService';
 import { ActionHub } from '../../../common/ActionHub';
 import { PlayerSession } from '../../../common/PlayerSession';
@@ -102,6 +85,9 @@ const SEEK_HINT_HIDE_DELAY: number = 200;
 const DOUBLE_TAP_HINT_HIDE_DELAY: number = 800;
 const JUMP_AHEAD_HIDE_DELAY_MS: number = 5000;
 const OVERLAY_PILL_HEIGHT_VP: number = 42;
+const TRANSIENT_PILL_BG: string = '#CC000000';
+const TRANSIENT_PILL_BORDER_COLOR: string = '#33FFFFFF';
+const TRANSIENT_PILL_RADIUS_VP: number = 18;
 /** Max gap between two taps that still counts as one double-tap. TapGesture's
  *  fixed count cannot express "2nd, 4th, 6th …"; we count a single-tap stream
  *  manually so every pair fires (see onCenterTap). */
@@ -208,7 +194,13 @@ export struct VideoPlayer {
   @StorageLink('isLocalMode') isLocalMode: boolean = false;
   @StorageLink('playbackConfig') playbackConfig: PlaybackConfig = new PlaybackConfig();
   @StorageLink('experimentalConfig') experimentalConfig: ExperimentalConfig = new ExperimentalConfig();
-  @StorageProp('selectedVideo') selectedVideo: VideoItem | null = null;
+  @StorageProp('selectedVideo') @Watch('onSelectedVideoChanged') selectedVideo: VideoItem | null = null;
+  @State private audioAmbientPrimary: string = '';
+  @State private audioAmbientSecondary: string = '';
+  private audioAmbientGen: number = 0;
+  private lastAudioAmbientKey: string = '';
+  private readonly disableVideoSliderMaterial: DisableImmersiveMaterialModifier =
+    MaterialUtil.createDisableImmersiveModifier();
   @Prop index: number = 0;
   @Link @Watch('onSourceChange') curSource: VideoData;
   @Prop chapters: ChapterInfo[] = [];
@@ -218,12 +210,34 @@ export struct VideoPlayer {
   @State jumpAheadTargetSec: number | null = null;
   private jumpAheadTimerId: number = -1;
   @State showChaptersSheet: boolean = false;
+  /** SymbolEffect triggers (init -1 to suppress mount playback; incremented only when uiConfig.isAnimation). */
+  @State playPauseEffectTrigger: number = -1;
+  @State fullscreenEffectTrigger: number = -1;
+  @State subtitleEffectTrigger: number = -1;
+  private readonly playPauseSymbolEffect: ReplaceSymbolEffect =
+    new ReplaceSymbolEffect(EffectScope.WHOLE, ReplaceEffectType.CROSS_FADE);
+  private readonly bounceSymbolEffect: BounceSymbolEffect =
+    new BounceSymbolEffect(EffectScope.WHOLE);
   /** In-player "Stats for Nerds" floating HUD overlay (persists across auto-hide & orientation). */
   @State showStatsOverlay: boolean = false;
-  @State overlayStats: PlaybackStats | null = null;
-  private statsOverlayTimerId: number = -1;
-  private statsObservationController: AvPlayerController | null = null;
   private lastSourceVideoId: string = '';
+  /** Token-scoped XComponent surface ownership for this AVPlayer instance. */
+  private ownSurfaceId: string = '';
+  private ownSurfaceWidthPx: number = 0;
+  private ownSurfaceHeightPx: number = 0;
+  private isSurfaceAlive: boolean = false;
+  private isComponentDestroyed: boolean = false;
+
+  private currentSourceAuthContextKey(): string {
+    const streams = this.curSource.streams || [];
+    for (let i = 0; i < streams.length; i++) {
+      const key = streams[i].sabrInfo?.authContextKey || '';
+      if (key.length > 0) {
+        return key;
+      }
+    }
+    return '';
+  }
   @Prop @Watch('onIndexChange') curIndex: number = CommonConstants.CURINDEX_DEFAULT_NUM;
   @State surfaceWidth: number = CommonConstants.SURFACE_WIDTH;
   @State surfaceHeight: number = CommonConstants.SURFACE_HEIGHT;
@@ -240,9 +254,12 @@ export struct VideoPlayer {
   @State hasError: boolean = false;
   @State playbackStarted: boolean = false;
   @State isWaitingForDualBuffer: boolean = false;
-  // currentTime/durationTime 通过节流后的 ProgressSubscriber 更新（避免高频 @Track 触发 UI 重渲染）
+  // currentTime/durationTime 仅在控件可见或拖动/手势寻址时写入 @State，
+  // 隐藏控件态仅更新非响应式影子字段，避免 10Hz 触发 AVPlayer 根节点全量 diff。
   @State currentTime: number = 0;
   @State durationTime: number = 0;
+  private latestCurrentTimeSec: number = 0;
+  private latestDurationTimeSec: number = 0;
 
   /**
    * 状态机监听器：在 PLAYING/BUFFERING/READY 时保持屏幕常亮，
@@ -268,8 +285,12 @@ export struct VideoPlayer {
   }
 
   private progressListener = (currentTime: number, durationTime: number) => {
-    this.currentTime = currentTime;
-    this.durationTime = durationTime;
+    this.latestCurrentTimeSec = currentTime;
+    this.latestDurationTimeSec = durationTime;
+    if (this.showControls || this.isSliderDragging || this.isGestureSeek) {
+      this.currentTime = currentTime;
+      this.durationTime = durationTime;
+    }
     if (!this.playbackStarted && (currentTime > 0
       || (this.vm.isReady && this.vm.isPlaying && !this.vm.isBuffering))) {
       this.playbackStarted = true;
@@ -321,7 +342,7 @@ export struct VideoPlayer {
       this.clearJumpAheadPill();
       return;
     }
-    const peakSec = findNextJumpAheadPeak(this.heatmap, referenceSec, this.durationTime);
+    const peakSec = findNextJumpAheadPeak(this.heatmap, referenceSec, this.latestDurationTimeSec);
     if (peakSec === null) {
       this.clearJumpAheadPill();
       return;
@@ -528,6 +549,8 @@ export struct VideoPlayer {
     // 移除主动刷新，依赖 PlayerStateRelay 的事件驱动
     // 仅在必要时同步最新值（如页面恢复、源切换）
     // isPlaying/isBuffering/isReady 由 @Track 自动同步到模板
+    this.latestCurrentTimeSec = this.vm.currentTime;
+    this.latestDurationTimeSec = this.vm.durationTime;
     this.currentTime = this.vm.currentTime;
     this.durationTime = this.vm.durationTime;
   }
@@ -567,6 +590,11 @@ export struct VideoPlayer {
           switch (code) {
             case 'NO_PLAYABLE_STREAM': return '[API] ' + rm.getStringSync($r('app.string.yt_error_no_playable_stream').id);
             case 'NO_SUPPORTED_STREAM': return '[API] ' + rm.getStringSync($r('app.string.yt_error_no_supported_stream').id);
+          }
+        } else if (source === 'PLAYER') {
+          switch (code) {
+            case 'LINK_EXPIRED': return '[PLAYER] ' + rm.getStringSync($r('app.string.yt_error_link_expired').id);
+            case 'PROXY_AUTH_REQUIRED': return '[PLAYER] ' + rm.getStringSync($r('app.string.yt_error_proxy_auth_required').id);
           }
         }
       } catch (e) {
@@ -618,8 +646,16 @@ export struct VideoPlayer {
   @State sliderDragValue: number = 0;   // 拖动时的本地同步值，避免依赖异步的 currentTime
   private sliderTouchCanceled: boolean = false;
   // UI auto-hide
-  @State showControls: boolean = true;
+  @State @Watch('onShowControlsChange') showControls: boolean = true;
   private controlsHideTimerId: number = -1;
+
+  private onShowControlsChange(): void {
+    if (this.showControls) {
+      this.currentTime = this.latestCurrentTimeSec;
+      this.durationTime = this.latestDurationTimeSec;
+      this.drawCacheRanges();
+    }
+  }
   @State containerVpWidth: number = 0;
   @State containerVpHeight: number = 0;
   /** 字幕拖动：垂直上浮（相对视频显示高度的比例）与水平偏移（相对容器宽度的比例）。
@@ -723,11 +759,15 @@ export struct VideoPlayer {
 
     // When a reused PlayerPage starts a fresh session after detachSurface(),
     // re-bind its live XComponent surfaceId so native pendingLoad can fire immediately.
-    if (this.controller && !this.controller.surfaceID) {
+    if (!this.isComponentDestroyed && this.isSurfaceAlive && this.controller && !this.controller.surfaceID) {
       try {
-        const surfaceId = this.x_componentController.getXComponentSurfaceId();
+        const surfaceId = this.ownSurfaceId || this.x_componentController.getXComponentSurfaceId();
         if (surfaceId) {
+          this.ownSurfaceId = surfaceId;
           this.controller.setSurfaceID(surfaceId);
+          if (this.ownSurfaceWidthPx > 0 && this.ownSurfaceHeightPx > 0) {
+            this.controller.resizeSurface(this.ownSurfaceWidthPx, this.ownSurfaceHeightPx, surfaceId);
+          }
           Logger.info(TAG, `SurfaceID re-bound on source change: ${surfaceId}`);
         }
       } catch (_e) {
@@ -777,17 +817,23 @@ export struct VideoPlayer {
       this.syncPlaybackStateFromController();
       this.playbackStateListener(this.controller.getPlaybackState());
 
-      // Re-inject the surface only when the new controller does not have one yet.
-      try {
-        if (!this.controller.surfaceID) {
-          const surfaceId = this.x_componentController.getXComponentSurfaceId();
-          if (surfaceId) {
-            this.controller.setSurfaceID(surfaceId);
-            Logger.debug(TAG, `SurfaceID re-injected after controller change: ${surfaceId}`);
+      // Re-inject the surface only when this XComponent is still live and controller has none.
+      if (!this.isComponentDestroyed && this.isSurfaceAlive) {
+        try {
+          if (!this.controller.surfaceID) {
+            const surfaceId = this.ownSurfaceId || this.x_componentController.getXComponentSurfaceId();
+            if (surfaceId) {
+              this.ownSurfaceId = surfaceId;
+              this.controller.setSurfaceID(surfaceId);
+              if (this.ownSurfaceWidthPx > 0 && this.ownSurfaceHeightPx > 0) {
+                this.controller.resizeSurface(this.ownSurfaceWidthPx, this.ownSurfaceHeightPx, surfaceId);
+              }
+              Logger.debug(TAG, `SurfaceID re-injected after controller change: ${surfaceId}`);
+            }
           }
+        } catch (_e) {
+          // XComponent surface may not be ready yet.
         }
-      } catch (_e) {
-        // XComponent surface may not be ready yet.
       }
     }
 
@@ -801,13 +847,8 @@ export struct VideoPlayer {
     PlayerPresentation.onPlayerPageVisibility(isVisible);
 
     if (!isVisible) {
-      this.stopStatsOverlayPolling();
       this.resetTransientUi('page-hidden');
       return;
-    }
-
-    if (this.showStatsOverlay) {
-      this.startStatsOverlayPolling();
     }
 
     if (session.playerState === PlayerState.RELEASED) {
@@ -815,16 +856,27 @@ export struct VideoPlayer {
       session.ensureInitialized().catch(() => {});
     }
 
-    // surfaceID 兜底重绑：仅在丢失时
-    if (!this.controller.surfaceID) {
-      try {
-        const surfaceId = this.x_componentController.getXComponentSurfaceId();
-        if (surfaceId) {
-          this.controller.setSurfaceID(surfaceId);
-          Logger.info(TAG, `SurfaceID re-bound on visibility change: ${surfaceId}`);
+    // surfaceID 兜底重绑：仅在组件与 surface 均存活且丢失绑定时
+    if (!this.isComponentDestroyed && this.isSurfaceAlive) {
+      if (!this.controller.surfaceID) {
+        try {
+          const surfaceId = this.ownSurfaceId || this.x_componentController.getXComponentSurfaceId();
+          if (surfaceId) {
+            this.ownSurfaceId = surfaceId;
+            this.controller.setSurfaceID(surfaceId);
+            if (this.ownSurfaceWidthPx > 0 && this.ownSurfaceHeightPx > 0) {
+              this.controller.resizeSurface(this.ownSurfaceWidthPx, this.ownSurfaceHeightPx, surfaceId);
+            }
+            Logger.info(TAG, `SurfaceID re-bound on visibility change: ${surfaceId}`);
+          }
+        } catch (_e) {
+          Logger.warn(TAG, 'Failed to get surfaceId on visibility change');
         }
-      } catch (_e) {
-        Logger.warn(TAG, 'Failed to get surfaceId on visibility change');
+      }
+      // Cached/reserved PlayerPage nodes do not re-fire XComponent.onLoad; ensure
+      // PiPManager holds the live XComponentController whenever the page becomes visible.
+      if (this.onSurfaceReady) {
+        this.onSurfaceReady(this.x_componentController);
       }
     }
 
@@ -841,6 +893,7 @@ export struct VideoPlayer {
     this.hasError = false;
     this.isWaitingForDualBuffer = false;
     this.curSource.error = undefined;
+    this.refreshAudioAmbientColor();
 
     // 先拿主窗口，再注册 keep-screen / 状态监听。
     // 旧顺序在 mainWin 未就绪时调用 setKeepScreenOn，会把 lastKeepScreenOn 置 true
@@ -951,8 +1004,9 @@ export struct VideoPlayer {
   }
 
   private drawCacheRanges(): void {
+    if (!this.showControls) return;
     const ctx = this.cacheCanvasCtx;
-    const duration = this.durationTime;
+    const duration = this.latestDurationTimeSec;
     const ranges = this.vm.seekableRanges;
     const w = ctx.width;
     const h = ctx.height;
@@ -1094,7 +1148,7 @@ export struct VideoPlayer {
     const x: number = event.fingerList[0]?.localX ?? 0;
     if (x > this.containerVpWidth / 2) {
       Logger.info(TAG, `Double-tap forward +${step}s`);
-      const targetSec = Math.min(this.currentTime + step, this.durationTime);
+      const targetSec = Math.min(this.latestCurrentTimeSec + step, this.latestDurationTimeSec);
       this.controller.syncSeek(targetSec * 1000);
       this.showForwardHint = true;
       this.forwardHintTimerId = setTimeout(() => {
@@ -1104,7 +1158,7 @@ export struct VideoPlayer {
       this.maybeShowJumpAhead(targetSec);
     } else {
       Logger.info(TAG, `Double-tap backward -${step}s`);
-      this.controller.syncSeek(Math.max(this.currentTime - step, 0) * 1000);
+      this.controller.syncSeek(Math.max(this.latestCurrentTimeSec - step, 0) * 1000);
       this.showBackwardHint = true;
       this.backwardHintTimerId = setTimeout(() => {
         this.backwardHintTimerId = -1;
@@ -1479,9 +1533,9 @@ export struct VideoPlayer {
     const finger = event.fingerList[0];
     this.gestureStartX = (finger?.localX ?? 0) - event.offsetX;
     this.gestureStartY = (finger?.localY ?? 0) - event.offsetY;
-    this.gestureSeekStartTime = this.currentTime;
-    this.gestureSeekTime = this.currentTime;
-    this.panEndTime = this.currentTime;
+    this.gestureSeekStartTime = this.latestCurrentTimeSec;
+    this.gestureSeekTime = this.latestCurrentTimeSec;
+    this.panEndTime = this.latestCurrentTimeSec;
     // UI 隐藏时只放行横滑 seek（进度/双击/长按三件套可在隐藏态工作），
     // 不点亮控制层、不占用 activeInteraction；亮度/音量/字幕仍锁定。
     if (!this.showControls) {
@@ -1515,11 +1569,12 @@ export struct VideoPlayer {
     }
     if (absX >= absY * GESTURE_AXIS_DOMINANCE) {
       const state = this.controller.getPlaybackState();
-      if (!this.playbackConfig.gestureSeekEnabled || this.curSource.isLive || this.durationTime <= 0 ||
+      if (!this.playbackConfig.gestureSeekEnabled || this.curSource.isLive || this.latestDurationTimeSec <= 0 ||
         !state.isSeekable) {
         this.ignorePlayerPan(this.playbackConfig.gestureSeekEnabled ? 'seek-unavailable' : 'seek-disabled');
         return;
       }
+      this.durationTime = this.latestDurationTimeSec;
       this.gestureMode = PlayerGestureMode.SEEK;
       this.isGestureSeek = true;
       Logger.debug(TAG, 'Player pan locked mode=seek');
@@ -1576,8 +1631,9 @@ export struct VideoPlayer {
     }
     if (this.gestureMode === PlayerGestureMode.SEEK) {
       const seekWidth = Math.max(1, this.containerVpWidth);
-      const time = this.gestureSeekStartTime + (event.offsetX / seekWidth) * this.durationTime;
-      this.gestureSeekTime = Math.min(Math.max(0, time), this.durationTime);
+      const totalDur = this.latestDurationTimeSec;
+      const time = this.gestureSeekStartTime + (event.offsetX / seekWidth) * totalDur;
+      this.gestureSeekTime = Math.min(Math.max(0, time), totalDur);
       this.panEndTime = this.gestureSeekTime;
     } else if (this.gestureMode === PlayerGestureMode.BRIGHTNESS) {
       const value = Math.min(1, Math.max(0, this.gestureInitValue + (-event.offsetY / 200)));
@@ -1818,6 +1874,9 @@ export struct VideoPlayer {
       }
       return;
     }
+    if (this.uiConfig.isAnimation) {
+      this.playPauseEffectTrigger += 1;
+    }
     if (this.vm.isPlaying) {
       this.controller.syncPause();
     } else {
@@ -1893,11 +1952,18 @@ export struct VideoPlayer {
     this.showCollapsedSubtitleMenu = false;
   }
 
+  private hasActiveSubtitleInList(): boolean {
+    if (this.vm.currentSubtitleUrl.length === 0) {
+      return false;
+    }
+    return this.vm.subtitleTracks.some((t: SubtitleTrack): boolean => t.url === this.vm.currentSubtitleUrl);
+  }
+
   @Builder
   SubtitleMenu() {
     Menu() {
       MenuItemGroup({ header: $r('app.string.yt_player_subtitle_primary') }) {
-        if (this.vm.currentSubtitleUrl === '' && this.playbackConfig.subtitlePreferredTrack.length > 0
+        if (!this.hasActiveSubtitleInList() && this.playbackConfig.subtitlePreferredTrack.length > 0
           && this.vm.subtitleTracks.length > 0) {
           MenuItem({
             content: $r('app.string.yt_player_subtitle_quick_on')
@@ -1911,11 +1977,11 @@ export struct VideoPlayer {
         }
         MenuItem({
           content: $r('app.string.yt_player_subtitle_off'),
-          endIcon: this.vm.currentSubtitleUrl === '' ? $r('sys.symbol.checkmark') : ''
+          endIcon: !this.hasActiveSubtitleInList() ? $r('sys.symbol.checkmark') : ''
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
-          .backgroundColor(this.vm.currentSubtitleUrl === ''
+          .backgroundColor(!this.hasActiveSubtitleInList()
             ? this.getSelectedMenuBackground() : Color.Transparent)
           .onClick(() => {
             // [DISABLED] P3 ASR 已禁用，关闭字幕无需停识别：AsrLiveCaptionService.getInstance().stop();
@@ -2034,9 +2100,10 @@ export struct VideoPlayer {
   }
 
   private jumpToSponsorSegment(seg: SponsorSegment): void {
+    const totalDur = this.latestDurationTimeSec;
     const targetSec = (seg.actionType === 'poi' || seg.category === 'poi_highlight')
       ? seg.startSec
-      : (this.durationTime > 0 ? Math.min(seg.endSec, Math.max(0, this.durationTime - 0.2)) : seg.endSec);
+      : (totalDur > 0 ? Math.min(seg.endSec, Math.max(0, totalDur - 0.2)) : seg.endSec);
     Logger.info(TAG, `SponsorBlock sheet jump category=${seg.category} action=${seg.actionType} target=${targetSec.toFixed(1)}s`);
     this.controller.syncSeek(targetSec * 1000);
     this.showChaptersSheet = false;
@@ -2381,7 +2448,7 @@ export struct VideoPlayer {
     }
     const preferredLangs: string[] = [];
     const prefRaw = this.playbackConfig.subtitlePreferredTrack.trim();
-    if (prefRaw.length > 0 && prefRaw !== 'original') {
+    if (prefRaw.length > 0 && prefRaw !== 'original' && prefRaw !== 'auto_translated') {
       const pipeIdx = prefRaw.indexOf('|');
       const prefCode = pipeIdx > 0 ? prefRaw.substring(0, pipeIdx).trim() : prefRaw;
       if (prefCode.length > 0) {
@@ -2460,6 +2527,9 @@ export struct VideoPlayer {
 
   private onQuickToggleSubtitle(): void {
     this.registerControlActivity();
+    if (this.uiConfig.isAnimation) {
+      this.subtitleEffectTrigger += 1;
+    }
     const enabled = PlayerSession.getInstance().toggleSubtitleEnabled();
     try {
       if (enabled) {
@@ -2972,7 +3042,9 @@ export struct VideoPlayer {
   }
 
   private buildCenterPlayPointLight(): VisualEffect | undefined {
-    if (!MaterialUtil.supportsImmersive()) {
+    if (!this.uiConfig.isAnimation
+      || deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_CAR
+      || !MaterialUtil.supportsImmersive()) {
       return undefined;
     }
     try {
@@ -3007,10 +3079,10 @@ export struct VideoPlayer {
       return;
     }
     if (code === KeyCode.KEYCODE_DPAD_LEFT || code === KeyCode.KEYCODE_DPAD_RIGHT) {
-      if (!this.showControls && !this.curSource.isLive && this.durationTime > 0) {
+      if (!this.showControls && !this.curSource.isLive && this.latestDurationTimeSec > 0) {
         const step = Math.max(5, this.playbackConfig.doubleTapSeekSeconds || 15);
         const delta = code === KeyCode.KEYCODE_DPAD_RIGHT ? step : -step;
-        const target = Math.max(0, Math.min(this.durationTime, this.currentTime + delta));
+        const target = Math.max(0, Math.min(this.latestDurationTimeSec, this.latestCurrentTimeSec + delta));
         this.controller.syncSeekFast(target * 1000);
       }
       this.registerControlActivity();
@@ -3040,32 +3112,137 @@ export struct VideoPlayer {
       && this.containerVpHeight >= TIMELINE_TEXT_MIN_HEIGHT;
   }
 
+  private onSelectedVideoChanged(): void {
+    this.refreshAudioAmbientColor();
+  }
+
+  private refreshAudioAmbientColor(): void {
+    const videoId = (this.selectedVideo?.videoId || '').trim();
+    const rawThumb = (this.selectedVideo?.thumbnailUrl || '').trim();
+    const thumbUrl = rawThumb.length > 0
+      ? rawThumb
+      : (videoId.length >= 6 ? `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg` : '');
+    const key = videoId || thumbUrl;
+    if (!thumbUrl) {
+      this.lastAudioAmbientKey = '';
+      this.audioAmbientGen += 1;
+      this.audioAmbientPrimary = '';
+      this.audioAmbientSecondary = '';
+      return;
+    }
+    if (key === this.lastAudioAmbientKey && this.audioAmbientPrimary.length > 0) {
+      return;
+    }
+    this.lastAudioAmbientKey = key;
+    const gen = ++this.audioAmbientGen;
+    const service = CoverAmbientColorService.getInstance();
+    const cached = service.getCached(key);
+    if (cached) {
+      this.audioAmbientPrimary = cached.primaryHex;
+      this.audioAmbientSecondary = cached.secondaryHex;
+      return;
+    }
+    service.extract(key, thumbUrl).then((palette: CoverAmbientPalette | null) => {
+      if (gen !== this.audioAmbientGen) {
+        return;
+      }
+      this.audioAmbientPrimary = palette ? palette.primaryHex : '';
+      this.audioAmbientSecondary = palette ? palette.secondaryHex : '';
+    }).catch(() => undefined);
+  }
+
   @Builder
   AudioOnlyCoverLayer() {
     Stack({ alignContent: Alignment.Center }) {
+      // 底层暗色氛围渐变（来自封面主色，无动态帧采样开销）
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 135,
+          colors: this.uiConfig.coverAmbientGlowEnabled && this.audioAmbientPrimary.length > 0
+            ? [
+                [ThemeColorUtil.withAlpha(this.audioAmbientPrimary, 'B8'), 0.0],
+                [ThemeColorUtil.withAlpha(this.audioAmbientSecondary || this.audioAmbientPrimary, '7A'), 0.52],
+                ['#FF101014', 1.0]
+              ]
+            : [
+                ['#FF1E1E24', 0.0],
+                ['#FF0E0E12', 1.0]
+              ]
+        })
+
       if (this.selectedVideo) {
         MediaThumb({
           imageUrl: this.selectedVideo.thumbnailUrl || '',
           placeholderColor: this.selectedVideo.thumbnailColor || '#000000',
-          thumbId: 'audio_only_thumb_' + this.selectedVideo.id,
+          thumbId: 'audio_only_bg_' + this.selectedVideo.id,
           fillParent: true,
           borderRadiusVp: 0
         })
-          .brightness(0.4)
+          .opacity(0.28)
+          .blur(26)
+
+        // 中心静态专辑封面卡 + 氛围投影 + 耳机角标
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          MediaThumb({
+            imageUrl: this.selectedVideo.thumbnailUrl || '',
+            placeholderColor: this.selectedVideo.thumbnailColor || '#1C1C22',
+            thumbId: 'audio_only_thumb_' + this.selectedVideo.id,
+            fillParent: true,
+            borderRadiusVp: 12
+          })
+          Row() {
+            SymbolGlyph($r('sys.symbol.earphone'))
+              .fontSize(16)
+              .fontColor([Color.White])
+          }
+          .width(30)
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor('#99000000')
+          .justifyContent(FlexAlign.Center)
+          .alignItems(VerticalAlign.Center)
+          .margin({ right: 8, bottom: 8 })
+        }
+        .height('68%')
+        .aspectRatio(16 / 9)
+        .borderRadius(12)
+        .clip(true)
+        .shadow({
+          radius: 28,
+          color: this.uiConfig.coverAmbientGlowEnabled && this.audioAmbientPrimary.length > 0
+            ? ThemeColorUtil.withAlpha(this.audioAmbientPrimary, '99')
+            : '#80000000',
+          offsetY: 8
+        })
       } else {
-        Rect()
-          .width('100%')
-          .height('100%')
-          .fill(Color.Black)
+        SymbolGlyph($r('sys.symbol.earphone'))
+          .fontSize(48)
+          .fontColor([Color.White])
       }
-      SymbolGlyph($r('sys.symbol.earphone'))
-        .fontSize(48)
-        .fontColor([Color.White])
     }
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.None)
     .zIndex(CommonConstants.Z_INDEX_BASE + 0.5)
+  }
+
+  private controlFocusStrokeColor(): ColorMetrics | undefined {
+    try {
+      return ColorMetrics.resourceColor(this.themePrimary);
+    } catch (_e) {
+      return undefined;
+    }
+  }
+
+  private transientPillTransition(fromTop: boolean = false): TransitionEffect {
+    if (!this.uiConfig.isAnimation) {
+      return TransitionEffect.IDENTITY;
+    }
+    return TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: fromTop ? -8 : 8 }))
+      .animation({ duration: 180, curve: Curve.FastOutSlowIn });
   }
 
   @Builder
@@ -3089,8 +3266,10 @@ export struct VideoPlayer {
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
           }
           .padding({ left: 14, right: 8, top: 6, bottom: 6 })
-          .backgroundColor('#E6000000')
-          .borderRadius(18)
+          .backgroundColor(TRANSIENT_PILL_BG)
+          .borderRadius(TRANSIENT_PILL_RADIUS_VP)
+          .border({ width: 0.5, color: TRANSIENT_PILL_BORDER_COLOR })
+          .hoverEffect(HoverEffect.Highlight)
           // 整条提示都可点撤销；Block 命中会挡住下层手势层，避免撤销点击被
           // 播放器的单击手势（收起控件）抢走。
           .hitTestBehavior(HitTestMode.Block)
@@ -3104,6 +3283,7 @@ export struct VideoPlayer {
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .padding({ left: 14, right: 8, top: 8, bottom: 8 })
+              .hoverEffect(HoverEffect.Highlight)
               .hitTestBehavior(HitTestMode.Block)
               .onClick(() => {
                 if (this.skipNotice?.mode === 'poi') {
@@ -3120,12 +3300,15 @@ export struct VideoPlayer {
             }
             .width(30)
             .height(30)
+            .borderRadius(15)
             .margin({ right: 4 })
+            .hoverEffect(HoverEffect.Highlight)
             .hitTestBehavior(HitTestMode.Block)
             .onClick(() => this.dismissSponsorNotice())
           }
-          .backgroundColor('#E6000000')
-          .borderRadius(18)
+          .backgroundColor(TRANSIENT_PILL_BG)
+          .borderRadius(TRANSIENT_PILL_RADIUS_VP)
+          .border({ width: 0.5, color: TRANSIENT_PILL_BORDER_COLOR })
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.Default)
           .onClick(() => {})
@@ -3137,6 +3320,7 @@ export struct VideoPlayer {
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: this.overlayPillBottomVp() })
       .hitTestBehavior(HitTestMode.Transparent)
+      .transition(this.transientPillTransition(false))
       .zIndex(CommonConstants.Z_INDEX_MAX + 1)
     }
   }
@@ -3159,9 +3343,11 @@ export struct VideoPlayer {
             Text(secondToTime(Math.floor(this.jumpAheadTargetSec!)))
               .fontSize(12)
               .fontColor('#CCFFFFFF')
+              .fontFeature('"tnum" 1')
               .maxLines(1)
           }
           .padding({ left: 14, right: 8, top: 8, bottom: 8 })
+          .hoverEffect(HoverEffect.Highlight)
           .hitTestBehavior(HitTestMode.Block)
           .onClick(() => this.jumpAheadToPeak())
 
@@ -3172,13 +3358,15 @@ export struct VideoPlayer {
           }
           .width(30)
           .height(30)
+          .borderRadius(15)
           .margin({ right: 4 })
+          .hoverEffect(HoverEffect.Highlight)
           .hitTestBehavior(HitTestMode.Block)
           .onClick(() => this.clearJumpAheadPill())
         }
-        .backgroundColor('#E6000000')
-        .borderRadius(18)
-        .border({ width: 0.5, color: '#33FFFFFF' })
+        .backgroundColor(TRANSIENT_PILL_BG)
+        .borderRadius(TRANSIENT_PILL_RADIUS_VP)
+        .border({ width: 0.5, color: TRANSIENT_PILL_BORDER_COLOR })
         .alignItems(VerticalAlign.Center)
         .hitTestBehavior(HitTestMode.Default)
         .onClick(() => {})
@@ -3189,6 +3377,7 @@ export struct VideoPlayer {
       .alignItems(HorizontalAlign.Center)
       .padding({ bottom: this.overlayPillBottomVp() })
       .hitTestBehavior(HitTestMode.Transparent)
+      .transition(this.transientPillTransition(false))
       .zIndex(CommonConstants.Z_INDEX_MAX + 0.8)
     }
   }
@@ -3207,13 +3396,25 @@ export struct VideoPlayer {
         .onLoad(() => {
           const surfaceId = this.x_componentController.getXComponentSurfaceId();
           Logger.info(TAG, `XComponent onLoad, surfaceId=${surfaceId}`);
+          if (this.isComponentDestroyed) {
+            Logger.warn(TAG, `XComponent onLoad ignored: component already destroyed surfaceId=${surfaceId}`);
+            return;
+          }
+          this.ownSurfaceId = surfaceId;
+          this.isSurfaceAlive = true;
           this.controller.setSurfaceID(surfaceId);
           if (this.onSurfaceReady) {
             this.onSurfaceReady(this.x_componentController);
           }
         })
         .onDestroy(() => {
-          Logger.info(TAG, 'XComponent onDestroy');
+          const destroyedSurfaceId = this.ownSurfaceId;
+          this.isSurfaceAlive = false;
+          this.ownSurfaceId = '';
+          Logger.info(TAG, `XComponent onDestroy surfaceId=${destroyedSurfaceId || '(none)'}`);
+          if (destroyedSurfaceId.length > 0 && !PlayerSession.getInstance().shouldRetainMediaOnPageDisappear()) {
+            this.controller.detachSurfaceIfMatch(destroyedSurfaceId);
+          }
         })
         // 0.5.1 / 9150bd0: layout by video aspect, NOT 100%×100%.
         // Full-bleed surface makes width/height thrash on rotate/fullscreen and
@@ -3225,11 +3426,16 @@ export struct VideoPlayer {
         .scale({ x: this.videoScaleXY().sx, y: this.videoScaleXY().sy, centerX: '50%', centerY: '50%' })
         .translate({ x: this.videoPanXVp, y: this.videoPanYVp })
         .onAreaChange((_oldArea: Area, newArea: Area) => {
+          if (this.isComponentDestroyed || !this.isSurfaceAlive || this.ownSurfaceId.length === 0) {
+            return;
+          }
           const pxWidth = Math.round(this.getUIContext().vp2px(Number(newArea.width)));
           const pxHeight = Math.round(this.getUIContext().vp2px(Number(newArea.height)));
           if (pxWidth > 0 && pxHeight > 0) {
+            this.ownSurfaceWidthPx = pxWidth;
+            this.ownSurfaceHeightPx = pxHeight;
             Logger.debug(TAG, `XComponent onAreaChange: ${pxWidth}x${pxHeight} px`);
-            this.controller.resizeSurface(pxWidth, pxHeight);
+            this.controller.resizeSurface(pxWidth, pxHeight, this.ownSurfaceId);
           }
         })
         .zIndex(CommonConstants.Z_INDEX_BASE)
@@ -3255,6 +3461,7 @@ export struct VideoPlayer {
 
             SabrBackoffNotice({
               videoId: this.curSource.videoId || this.selectedVideo?.videoId || '',
+              authContextKey: this.currentSourceAuthContextKey(),
               onOpenPlaybackAuthSettings: this.onOpenOptionsTarget ? () => {
                 this.onOpenOptionsTarget!('data_account', 'playback_auth');
               } : undefined
@@ -3284,6 +3491,8 @@ export struct VideoPlayer {
 
           SabrBackoffNotice({
             videoId: this.curSource.videoId || this.selectedVideo?.videoId || '',
+            authContextKey: this.currentSourceAuthContextKey(),
+            isStartup: false,
             onOpenPlaybackAuthSettings: this.onOpenOptionsTarget ? () => {
               this.onOpenOptionsTarget!('data_account', 'playback_auth');
             } : undefined
@@ -3556,10 +3765,13 @@ export struct VideoPlayer {
         if (this.showSpeedBoostHint) {
           Text(`${this.speedBoostTarget}x`)
             .fontColor(Color.White).fontSize(22).fontWeight(FontWeight.Medium)
+            .fontFeature('"tnum" 1')
             .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-            .backgroundColor('#80000000')
-            .borderRadius(16)
+            .backgroundColor(TRANSIENT_PILL_BG)
+            .borderRadius(TRANSIENT_PILL_RADIUS_VP)
+            .border({ width: 0.5, color: TRANSIENT_PILL_BORDER_COLOR })
             .margin({ top: 24 })
+            .transition(this.transientPillTransition(true))
             .alignRules({ middle: { anchor: '__container__', align: HorizontalAlign.Center },
               top: { anchor: '__container__', align: VerticalAlign.Top } })
         }
@@ -3588,9 +3800,8 @@ export struct VideoPlayer {
           .height(44)
           .padding({ left: 16, right: 16 })
           .borderRadius(22)
-          .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-          .backgroundColor('#4D000000')
-          .border({ width: 1, color: '#33FFFFFF' })
+          .backgroundColor('#990E1015')
+          .border({ width: 0.5, color: '#38FFFFFF' })
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
           .alignRules({
@@ -3623,9 +3834,8 @@ export struct VideoPlayer {
           .height(44)
           .padding({ left: 16, right: 16 })
           .borderRadius(22)
-          .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-          .backgroundColor('#4D000000')
-          .border({ width: 1, color: '#33FFFFFF' })
+          .backgroundColor('#990E1015')
+          .border({ width: 0.5, color: '#38FFFFFF' })
           .alignItems(VerticalAlign.Center)
           .hitTestBehavior(HitTestMode.None)
           .alignRules({
@@ -3710,10 +3920,11 @@ export struct VideoPlayer {
           .backgroundColor('#33000000')
           .border({ width: 1, color: '#40FFFFFF' })
           .visualEffect(this.buildCenterPlayPointLight())
+          .hoverEffect(HoverEffect.Highlight)
           .focusable(true)
           .focusBox({
             margin: LengthMetrics.vp(3),
-            strokeColor: ColorMetrics.resourceColor(this.themePrimary),
+            strokeColor: this.controlFocusStrokeColor(),
             strokeWidth: LengthMetrics.vp(2.5)
           })
           .onClick(() => {
@@ -3750,6 +3961,20 @@ export struct VideoPlayer {
       // 后代按钮（顶栏/进度条/菜单）不可见但仍可点到；BLOCK_DESCENDANTS 整棵子树禁用
       .hitTestBehavior(this.showControls ? HitTestMode.Transparent : HitTestMode.BLOCK_DESCENDANTS)
       .zIndex(CommonConstants.Z_INDEX_MAX)
+
+      // 4. 独立统计浮层（Stats for Nerds）：子组件内部持有 500ms 轮询与 @State，避免高频刷新触发根节点重绘
+      if (this.showStatsOverlay && this.isPageShow && !this.isAppBackground) {
+        PlayerStatsHud({
+          controller: $controller,
+          vm: $vm,
+          videoId: this.getOverlayVideoId(),
+          posLeftVp: this.statsOverlayLeftVp(),
+          posTopVp: this.statsOverlayTopVp(),
+          onClose: () => {
+            this.setStatsOverlayVisible(false);
+          }
+        })
+      }
     }
     .width(CommonConstants.WIDTH_FULL_PERCENT)
     .height(CommonConstants.HEIGHT_FULL_PERCENT)
@@ -3852,43 +4077,7 @@ export struct VideoPlayer {
 
   private setStatsOverlayVisible(visible: boolean): void {
     this.showStatsOverlay = visible;
-    if (visible) {
-      this.startStatsOverlayPolling();
-    } else {
-      this.stopStatsOverlayPolling();
-      this.overlayStats = null;
-    }
     Logger.info(TAG, `Stats for Nerds overlay toggled visible=${visible}`);
-  }
-
-  private startStatsOverlayPolling(): void {
-    this.stopStatsOverlayPolling();
-    if (this.controller) {
-      this.controller.acquireStatsObservation();
-      this.statsObservationController = this.controller;
-    }
-    this.pollStatsOverlay();
-    this.statsOverlayTimerId = setInterval(() => {
-      this.pollStatsOverlay();
-    }, 500);
-  }
-
-  private stopStatsOverlayPolling(): void {
-    if (this.statsOverlayTimerId >= 0) {
-      clearInterval(this.statsOverlayTimerId);
-      this.statsOverlayTimerId = -1;
-    }
-    if (this.statsObservationController) {
-      this.statsObservationController.releaseStatsObservation();
-      this.statsObservationController = null;
-    }
-  }
-
-  private pollStatsOverlay(): void {
-    if (!this.controller) {
-      return;
-    }
-    this.overlayStats = this.controller.getPlaybackStats();
   }
 
   private statsOverlayTopVp(): number {
@@ -3906,274 +4095,8 @@ export struct VideoPlayer {
       : 8;
   }
 
-  private getStatsOverlayLabels(): StreamStatsLabels {
-    return resolveStreamStatsLabels(this.getUIContext().getHostContext()?.resourceManager);
-  }
-
   private getOverlayVideoId(): string {
     return (this.curSource.videoId || this.selectedVideo?.videoId || '').trim();
-  }
-
-  private hudIdTransportLine(): string {
-    const parts: string[] = [];
-    const vid: string = this.getOverlayVideoId();
-    if (vid.length > 0) {
-      parts.push(vid);
-    }
-    const transport: string = formatTransportSummary(
-      this.overlayStats ? this.overlayStats.transportKind : '',
-      this.vm.currentStreamEndpoint,
-      this.vm.currentVideoItag,
-      this.vm.currentAudioItag,
-      this.getStatsOverlayLabels()
-    );
-    if (transport.length > 0) {
-      parts.push(transport);
-    }
-    return parts.length > 0 ? parts.join(' · ') : '--';
-  }
-
-  private hudResFpsLine(): string {
-    const fpsStr: string = formatFrameRateSummary(
-      this.vm.frameRate,
-      this.overlayStats ? this.overlayStats.measuredFps : 0
-    );
-    if (this.vm.videoWidth > 0 && this.vm.videoHeight > 0) {
-      return fpsStr.length > 0
-        ? `${this.vm.videoWidth}×${this.vm.videoHeight} @ ${fpsStr}`
-        : `${this.vm.videoWidth}×${this.vm.videoHeight}`;
-    }
-    return fpsStr.length > 0 ? fpsStr : '--';
-  }
-
-  private hudVideoLine(): string {
-    const parts: string[] = [];
-    if (this.vm.videoCodec.length > 0) {
-      const br: string = formatBitrateBps(this.vm.videoBitRate);
-      parts.push(br.length > 0 ? `${this.vm.videoCodec} (${br})` : this.vm.videoCodec);
-    }
-    const hw: string = formatHwdec(this.vm.hwdec, this.getStatsOverlayLabels().softwareDecode);
-    if (hw.length > 0) {
-      parts.push(hw);
-    }
-    const color: string = formatColorInfo(
-      this.vm.pixelFormat,
-      this.vm.colorSpace,
-      this.vm.colorPrimaries,
-      this.vm.colorGamma
-    );
-    if (color.length > 0) {
-      parts.push(color);
-    }
-    return parts.length > 0 ? parts.join(' · ') : '--';
-  }
-
-  private hudAudioLine(): string {
-    const parts: string[] = [];
-    if (this.vm.audioCodec.length > 0) {
-      const br: string = formatBitrateBps(this.vm.audioBitRate);
-      parts.push(br.length > 0 ? `${this.vm.audioCodec} (${br})` : this.vm.audioCodec);
-    }
-    if (this.vm.audioSampleRate > 0) {
-      parts.push(`${(this.vm.audioSampleRate / 1000).toFixed(1)} kHz`);
-    }
-    const ch: string = formatAudioChannelsShort(this.vm.audioChannels, this.vm.audioChannelLayout);
-    if (ch.length > 0) {
-      parts.push(ch);
-    }
-    return parts.length > 0 ? parts.join(' · ') : '--';
-  }
-
-  private hudAvSyncText(): string {
-    return formatAvSync(this.overlayStats ? this.overlayStats.avSyncMs : undefined);
-  }
-
-  private hudAvSyncColor(): ResourceColor {
-    const severity = getAvSyncSeverity(this.overlayStats ? this.overlayStats.avSyncMs : undefined);
-    if (severity === 'bad') {
-      return '#FF5252';
-    }
-    if (severity === 'warn') {
-      return '#FFA726';
-    }
-    return '#E6FFFFFF';
-  }
-
-  private hudDroppedText(): string {
-    if (!this.overlayStats) {
-      return '0';
-    }
-    return formatDroppedFrames(
-      this.overlayStats.droppedFrames,
-      this.overlayStats.decoderDroppedFrames,
-      this.overlayStats.totalFrames
-    );
-  }
-
-  private hudBufferSpeedLine(): string {
-    const buf: string = this.overlayStats
-      ? formatBufferSummary(this.overlayStats.demuxerCacheDurationSec, this.overlayStats.bufferedBytes)
-      : '0.0 s';
-    const spd: string = formatSpeedBps(this.overlayStats ? (this.overlayStats.networkSpeedBps ?? 0) : 0);
-    return `${buf} · ${spd}`;
-  }
-
-  private hudAudioFxLine(): string {
-    return formatAudioFxSummary(
-      this.overlayStats ? this.overlayStats.activeAudioFilters : '',
-      this.playbackConfig.audioDelayMs,
-      this.getStatsOverlayLabels()
-    );
-  }
-
-  private copyOverlayDiagnostics(): void {
-    const liveStats: PlaybackStats = this.controller ? this.controller.getPlaybackStats() : {
-      cacheSpeedBps: 0,
-      networkSpeedBps: 0,
-      demuxerCacheDurationSec: 0,
-      droppedFrames: 0,
-      decoderDroppedFrames: 0,
-      totalFrames: 0,
-      avSyncMs: undefined,
-      measuredFps: 0,
-      bufferedBytes: 0,
-      activeAudioFilters: '',
-      transportKind: ''
-    };
-    const report: string = buildDiagnosticReport({
-      videoId: this.getOverlayVideoId(),
-      vm: this.vm,
-      stats: liveStats,
-      audioDelayMs: this.playbackConfig.audioDelayMs,
-      labels: this.getStatsOverlayLabels()
-    });
-    copyDiagnosticsToClipboard(this.getUIContext(), report, 'AVPlayer');
-  }
-
-  @Builder
-  StatsForNerdsOverlay() {
-    Column({ space: 2 }) {
-      // Header row: title + Copy button + Close button (buttons capture taps; card body passes through)
-      Row({ space: 4 }) {
-        Text($r('app.string.yt_player_stats_for_nerds'))
-          .fontSize(11)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Color.White)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .layoutWeight(1)
-          .hitTestBehavior(HitTestMode.None)
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.doc_plaintext'))
-            .fontSize(13)
-            .fontColor(['#E6FFFFFF'])
-        }
-          .width(24)
-          .height(24)
-          .borderRadius(12)
-          .backgroundColor('#33FFFFFF')
-          .accessibilityText($r('app.string.yt_action_copy'))
-          .onClick(() => {
-            this.copyOverlayDiagnostics();
-          })
-
-        Stack({ alignContent: Alignment.Center }) {
-          SymbolGlyph($r('sys.symbol.xmark'))
-            .fontSize(13)
-            .fontColor(['#E6FFFFFF'])
-        }
-          .width(24)
-          .height(24)
-          .borderRadius(12)
-          .backgroundColor('#33FFFFFF')
-          .accessibilityText($r('app.string.yt_action_close'))
-          .onClick(() => {
-            this.setStatsOverlayVisible(false);
-          })
-      }
-      .width('100%')
-      .alignItems(VerticalAlign.Center)
-      .margin({ bottom: 2 })
-      .hitTestBehavior(HitTestMode.None)
-
-      // Crisp 11fp stats rows (non-blocking body so video gestures keep working)
-      Column({ space: 2 }) {
-        Text(this.hudIdTransportLine())
-          .fontSize(11)
-          .lineHeight(14)
-          .fontColor('#E6FFFFFF')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-        if (this.vm.videoWidth > 0 || (this.overlayStats !== null && this.overlayStats.measuredFps > 0.5)) {
-          Text(`Res ${this.hudResFpsLine()}`)
-            .fontSize(11)
-            .lineHeight(14)
-            .fontColor('#E6FFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-          Text(`Vid ${this.hudVideoLine()}`)
-            .fontSize(11)
-            .lineHeight(14)
-            .fontColor('#E6FFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-
-        if (this.vm.audioCodec.length > 0 || this.vm.audioSampleRate > 0) {
-          Text(`Aud ${this.hudAudioLine()}`)
-            .fontSize(11)
-            .lineHeight(14)
-            .fontColor('#E6FFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-
-        Text() {
-          Span('A/V ')
-            .fontColor('#B3FFFFFF')
-          Span(this.hudAvSyncText())
-            .fontColor(this.hudAvSyncColor())
-            .fontWeight(getAvSyncSeverity(this.overlayStats ? this.overlayStats.avSyncMs : undefined) !== 'normal'
-              ? FontWeight.Bold : FontWeight.Normal)
-          Span(` · Drop ${this.hudDroppedText()}`)
-            .fontColor('#E6FFFFFF')
-        }
-          .fontSize(11)
-          .lineHeight(14)
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-        Text(`Buf ${this.hudBufferSpeedLine()}`)
-          .fontSize(11)
-          .lineHeight(14)
-          .fontColor('#E6FFFFFF')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-        if (this.hudAudioFxLine().length > 0) {
-          Text(`FX ${this.hudAudioFxLine()}`)
-            .fontSize(11)
-            .lineHeight(14)
-            .fontColor('#CCFFFFFF')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-      }
-      .width('100%')
-      .alignItems(HorizontalAlign.Start)
-      .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
-    }
-    .alignItems(HorizontalAlign.Start)
-    .constraintSize({ maxWidth: 270 })
-    .padding(10)
-    .borderRadius(10)
-    .backgroundColor('#B8000000')
-    .position({ x: this.statsOverlayLeftVp(), y: this.statsOverlayTopVp() })
-    .hitTestBehavior(HitTestMode.None)
-    .zIndex(CommonConstants.Z_INDEX_MAX + 0.2)
   }
 
   private menuSymbol(icon: Resource): SymbolGlyphModifier {
@@ -4284,6 +4207,17 @@ export struct VideoPlayer {
         .contentFont({ size: 14 })
         .labelFont({ size: 14, weight: FontWeight.Medium })
         .labelFontColor($r('sys.color.font_primary'))
+      MenuItem({
+        symbolStartIcon: this.menuSymbol($r('sys.symbol.info_circle')),
+        content: $r('app.string.yt_player_stats_for_nerds'),
+        endIcon: this.showStatsOverlay ? $r('sys.symbol.checkmark') : ''
+      })
+        .contentFontColor($r('sys.color.font_primary'))
+        .contentFont({ size: 14 })
+        .backgroundColor(this.showStatsOverlay ? this.getSelectedMenuBackground() : Color.Transparent)
+        .onClick(() => {
+          this.setStatsOverlayVisible(!this.showStatsOverlay);
+        })
       // 显式停止：后台播放时通知栏只有「暂停」，用户真正想要的是彻底停掉。
       MenuItem({
         symbolStartIcon: this.menuSymbol($r('sys.symbol.xmark_circle')),
@@ -4326,6 +4260,17 @@ export struct VideoPlayer {
           })
       }
       MenuItem({
+        symbolStartIcon: this.menuSymbol($r('sys.symbol.info_circle')),
+        content: $r('app.string.yt_player_stats_for_nerds'),
+        endIcon: this.showStatsOverlay ? $r('sys.symbol.checkmark') : ''
+      })
+        .contentFontColor($r('sys.color.font_primary'))
+        .contentFont({ size: 14 })
+        .backgroundColor(this.showStatsOverlay ? this.getSelectedMenuBackground() : Color.Transparent)
+        .onClick(() => {
+          this.setStatsOverlayVisible(!this.showStatsOverlay);
+        })
+      MenuItem({
         symbolStartIcon: this.menuSymbol($r('sys.symbol.xmark_circle')),
         content: $r('app.string.yt_player_stop_playback')
       })
@@ -4356,6 +4301,14 @@ export struct VideoPlayer {
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
           .accessibilityText($r('app.string.yt_player_info_panel'))
           .onClick(() => this.onShowInfoPanel?.())
       }
@@ -4368,6 +4321,14 @@ export struct VideoPlayer {
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
           .accessibilityText(this.chaptersSheetTitle())
           .onClick(() => {
             this.registerControlActivity();
@@ -4380,9 +4341,21 @@ export struct VideoPlayer {
           SymbolGlyph($r('sys.symbol.AI_subtitles'))
             .fontSize(this.controlBarIconSize())
             .fontColor([this.vm.currentSubtitleUrl.length > 0 ? this.themePrimary : Color.White])
+            .symbolEffect(
+              this.bounceSymbolEffect,
+              this.uiConfig.isAnimation ? this.subtitleEffectTrigger : -1
+            )
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
           .accessibilityText($r('app.string.yt_player_subtitles'))
           .onClick(() => {
             this.registerControlActivity();
@@ -4394,11 +4367,10 @@ export struct VideoPlayer {
                 this.onQuickToggleSubtitle();
               })
           )
-          .bindMenu(this.showSubtitleMenu, this.SubtitleMenu(), {
-            onDisappear: () => {
+          .bindMenu(this.showSubtitleMenu, this.SubtitleMenu(),
+            this.buildTopRightMenuOptions(() => {
               this.showSubtitleMenu = false;
-            }
-          })
+            }))
       }
 
       if (this.hasMultipleAudioTracks()) {
@@ -4409,8 +4381,16 @@ export struct VideoPlayer {
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
           .accessibilityText($r('app.string.yt_player_audio_track'))
-          .bindMenu(this.AudioMenu())
+          .bindMenu(this.AudioMenu(), this.buildTopRightMenuOptions())
       }
 
       if (!this.isLocalMode && this.controller.getMergedVideoList().length > 0
@@ -4422,7 +4402,15 @@ export struct VideoPlayer {
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
-          .bindMenu(this.VideoMenu())
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
+          .bindMenu(this.VideoMenu(), this.buildTopRightMenuOptions())
       }
 
       if (!this.curSource.isLive) {
@@ -4433,9 +4421,17 @@ export struct VideoPlayer {
           .fontFeature('"tnum" 1')
           .height(this.controlBarSlotSize())
           .padding({ left: 10, right: 10 })
+          .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
+          .focusable(true)
+          .focusBox({
+            margin: LengthMetrics.vp(2),
+            strokeColor: this.controlFocusStrokeColor(),
+            strokeWidth: LengthMetrics.vp(2)
+          })
           .maxLines(1)
           .textAlign(TextAlign.Center)
-          .bindMenu(this.SpeedMenu())
+          .bindMenu(this.SpeedMenu(), this.buildTopRightMenuOptions())
       }
 
       // 画面比例：下拉菜单选择（与其他选项一致的交互），菜单打开期间 UI 保活
@@ -4445,9 +4441,17 @@ export struct VideoPlayer {
         .fontWeight(FontWeight.Medium)
         .height(this.controlBarSlotSize())
         .padding({ left: 10, right: 10 })
+        .borderRadius(this.controlBarSlotSize() / 2)
+        .hoverEffect(HoverEffect.Highlight)
+        .focusable(true)
+        .focusBox({
+          margin: LengthMetrics.vp(2),
+          strokeColor: this.controlFocusStrokeColor(),
+          strokeWidth: LengthMetrics.vp(2)
+        })
         .textAlign(TextAlign.Center)
         .accessibilityText($r('app.string.yt_player_aspect_mode'))
-        .bindMenu(this.AspectMenu())
+        .bindMenu(this.AspectMenu(), this.buildTopRightMenuOptions())
 
       Stack({ alignContent: Alignment.Center }) {
         SymbolGlyph($r('sys.symbol.line_3_horizontal'))
@@ -4456,16 +4460,31 @@ export struct VideoPlayer {
       }
         .width(this.controlBarSlotSize())
         .height(this.controlBarSlotSize())
+        .borderRadius(this.controlBarSlotSize() / 2)
+        .hoverEffect(HoverEffect.Highlight)
+        .focusable(true)
+        .focusBox({
+          margin: LengthMetrics.vp(2),
+          strokeColor: this.controlFocusStrokeColor(),
+          strokeWidth: LengthMetrics.vp(2)
+        })
         .accessibilityText($r('app.string.yt_player_more_tools'))
-        .bindMenu(this.MoreMenu())
+        .bindMenu(this.MoreMenu(), this.buildTopRightMenuOptions())
     }
     .height(this.controlBarSlotSize())
     .padding({ left: 4, right: 4 })
     .borderRadius(this.controlBarSlotSize() / 2)
-    .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-    .backgroundColor('#47000000')
-    .border({ width: 1, color: '#33FFFFFF' })
+    .backgroundColor('#8A0E1015')
+    .border({ width: 0.5, color: '#38FFFFFF' })
     .alignItems(VerticalAlign.Center)
+  }
+
+  private buildTopRightMenuOptions(onDisappear?: () => void): MenuOptions {
+    const opts: MenuOptions = {
+      placement: Placement.BottomRight,
+      onDisappear: onDisappear
+    };
+    return MaterialUtil.applyContextMenuMaterial(opts, this.uiConfig.immersiveMaterialLevel);
   }
 
   @Builder
@@ -4480,13 +4499,13 @@ export struct VideoPlayer {
         .width(this.controlBarSlotSize())
         .height(this.controlBarSlotSize())
         .borderRadius(this.controlBarSlotSize() / 2)
-        .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-        .backgroundColor('#47000000')
-        .border({ width: 1, color: '#33FFFFFF' })
+        .backgroundColor('#8A0E1015')
+        .border({ width: 0.5, color: '#38FFFFFF' })
+        .hoverEffect(HoverEffect.Highlight)
         .focusable(true)
         .focusBox({
           margin: LengthMetrics.vp(3),
-          strokeColor: ColorMetrics.resourceColor(this.themePrimary),
+          strokeColor: this.controlFocusStrokeColor(),
           strokeWidth: LengthMetrics.vp(2.5)
         })
         .onClick(() => {
@@ -4555,9 +4574,21 @@ export struct VideoPlayer {
               SymbolGlyph($r('sys.symbol.AI_subtitles'))
                 .fontSize(this.controlBarIconSize())
                 .fontColor([this.vm.currentSubtitleUrl.length > 0 ? this.themePrimary : Color.White])
+                .symbolEffect(
+                  this.bounceSymbolEffect,
+                  this.uiConfig.isAnimation ? this.subtitleEffectTrigger : -1
+                )
             }
               .width(this.controlBarSlotSize())
               .height(this.controlBarSlotSize())
+              .borderRadius(this.controlBarSlotSize() / 2)
+              .hoverEffect(HoverEffect.Highlight)
+              .focusable(true)
+              .focusBox({
+                margin: LengthMetrics.vp(2),
+                strokeColor: this.controlFocusStrokeColor(),
+                strokeWidth: LengthMetrics.vp(2)
+              })
               .accessibilityText($r('app.string.yt_player_subtitles'))
               .onClick(() => {
                 this.onQuickToggleSubtitle();
@@ -4569,11 +4600,10 @@ export struct VideoPlayer {
                     this.showCollapsedSubtitleMenu = true;
                   })
               )
-              .bindMenu(this.showCollapsedSubtitleMenu, this.SubtitleMenu(), {
-                onDisappear: () => {
+              .bindMenu(this.showCollapsedSubtitleMenu, this.SubtitleMenu(),
+                this.buildTopRightMenuOptions(() => {
                   this.showCollapsedSubtitleMenu = false;
-                }
-              })
+                }))
           }
 
           Stack({ alignContent: Alignment.Center }) {
@@ -4583,15 +4613,22 @@ export struct VideoPlayer {
           }
             .width(this.controlBarSlotSize())
             .height(this.controlBarSlotSize())
+            .borderRadius(this.controlBarSlotSize() / 2)
+            .hoverEffect(HoverEffect.Highlight)
+            .focusable(true)
+            .focusBox({
+              margin: LengthMetrics.vp(2),
+              strokeColor: this.controlFocusStrokeColor(),
+              strokeWidth: LengthMetrics.vp(2)
+            })
             .accessibilityText($r('app.string.yt_player_more_tools'))
-            .bindMenu(this.TopToolsCollapsedMenu())
+            .bindMenu(this.TopToolsCollapsedMenu(), this.buildTopRightMenuOptions())
         }
         .height(this.controlBarSlotSize())
         .padding({ left: 4, right: 4 })
         .borderRadius(this.controlBarSlotSize() / 2)
-        .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-        .backgroundColor('#47000000')
-        .border({ width: 1, color: '#33FFFFFF' })
+        .backgroundColor('#8A0E1015')
+        .border({ width: 0.5, color: '#38FFFFFF' })
         .alignItems(VerticalAlign.Center)
       } else {
         this.TopToolsExpandedRow()
@@ -4622,14 +4659,19 @@ export struct VideoPlayer {
           SymbolGlyph(this.vm.isPlaying ? $r('sys.symbol.pause') : $r('sys.symbol.play_fill'))
             .fontSize(this.controlBarIconSize())
             .fontColor([Color.White])
+            .symbolEffect(
+              this.playPauseSymbolEffect,
+              this.uiConfig.isAnimation ? this.playPauseEffectTrigger : -1
+            )
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
           .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
           .focusable(true)
           .focusBox({
             margin: LengthMetrics.vp(3),
-            strokeColor: ColorMetrics.resourceColor(this.themePrimary),
+            strokeColor: this.controlFocusStrokeColor(),
             strokeWidth: LengthMetrics.vp(2.5)
           })
           .opacity(this.vm.isReady && this.hasStreams ? 1 : 0.4)
@@ -4658,6 +4700,7 @@ export struct VideoPlayer {
             .selectedColor(Color.Transparent)
             .blockColor(Color.Transparent)
             .trackThickness(this.trackThicknessSize)
+            .attributeModifier(this.disableVideoSliderMaterial)
             .hitTestBehavior(HitTestMode.None)
 
           // 多段缓存条：onReady 是 VoidCallback，context 通过构造时传入的 cacheCanvasCtx 引用获得
@@ -4680,6 +4723,7 @@ export struct VideoPlayer {
             .width('100%').height(CONTROL_SLOT_SIZE)
             .trackColor(Color.Transparent).selectedColor(Color.White)
             .trackThickness(this.trackThicknessSize).enabled(!!(this.vm.isReady && this.hasStreams))
+            .attributeModifier(this.disableVideoSliderMaterial)
             .animation(this.uiConfig.isAnimation ? { duration: 150, curve: Curve.EaseOut } : { duration: 0 })
             .onTouch((event: TouchEvent) => this.onSliderTouch(event))
             .onChange((value: number, mode: SliderChangeMode) => this.sliderOnchange(value, mode))
@@ -4728,18 +4772,26 @@ export struct VideoPlayer {
           SymbolGlyph(this.isFullLandscapeScreen ? $r('sys.symbol.arrow_down_right_and_arrow_up_left') : $r('sys.symbol.arrow_up_left_and_arrow_down_right'))
             .fontSize(this.controlBarIconSize())
             .fontColor([Color.White])
+            .symbolEffect(
+              this.bounceSymbolEffect,
+              this.uiConfig.isAnimation ? this.fullscreenEffectTrigger : -1
+            )
         }
           .width(this.controlBarSlotSize())
           .height(this.controlBarSlotSize())
           .borderRadius(this.controlBarSlotSize() / 2)
+          .hoverEffect(HoverEffect.Highlight)
           .focusable(true)
           .focusBox({
             margin: LengthMetrics.vp(3),
-            strokeColor: ColorMetrics.resourceColor(this.themePrimary),
+            strokeColor: this.controlFocusStrokeColor(),
             strokeWidth: LengthMetrics.vp(2.5)
           })
           .onClick(() => {
             this.registerControlActivity();
+            if (this.uiConfig.isAnimation) {
+              this.fullscreenEffectTrigger += 1;
+            }
             this.onFullScreenClick?.(!this.isFullLandscapeScreen);
           })
       }
@@ -4748,9 +4800,8 @@ export struct VideoPlayer {
       .height(this.controlBarSlotSize() + 6)
       .padding({ left: 6, right: 6 })
       .borderRadius((this.controlBarSlotSize() + 6) / 2)
-      .backgroundBlurStyle(BlurStyle.BACKGROUND_THIN)
-      .backgroundColor('#4D000000')
-      .border({ width: 1, color: '#2EFFFFFF' })
+      .backgroundColor('#8F0E1015')
+      .border({ width: 0.5, color: '#33FFFFFF' })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
@@ -4778,7 +4829,8 @@ export struct VideoPlayer {
         this.gestureMode = PlayerGestureMode.IGNORED;
         this.beginInteraction(PlayerInteractionKind.SLIDER);
         this.isSliderDragging = true;
-        this.sliderDragValue = Number.isFinite(value) ? value : this.currentTime;
+        this.durationTime = this.latestDurationTimeSec;
+        this.sliderDragValue = Number.isFinite(value) ? value : this.latestCurrentTimeSec;
         this.trackThicknessSize = CommonConstants.TRACK_SIZE_MAX;
         this.sliderStyle = SliderStyle.InSet;
         break;
@@ -4792,7 +4844,7 @@ export struct VideoPlayer {
       case SliderChangeMode.End:
         // 使用快速seek模式（keyframe）提升响应速度
         if (!this.sliderTouchCanceled) {
-          const prevSec = this.currentTime;
+          const prevSec = this.latestCurrentTimeSec;
           this.controller.syncSeekFast(value * 1000);
           if (value > prevSec + 3) {
             this.maybeShowJumpAhead(value);
@@ -4830,7 +4882,13 @@ export struct VideoPlayer {
   }
 
   aboutToDisappear(): void {
-    this.stopStatsOverlayPolling();
+    this.isComponentDestroyed = true;
+    this.isSurfaceAlive = false;
+    const retiringSurfaceId = this.ownSurfaceId;
+    this.ownSurfaceId = '';
+    if (retiringSurfaceId.length > 0 && !PlayerSession.getInstance().shouldRetainMediaOnPageDisappear()) {
+      this.controller.detachSurfaceIfMatch(retiringSurfaceId);
+    }
     this.resetTransientUi('component-disappear');
     this.controller.removeStateListener(this.keepScreenListener);
     this.envService.release();

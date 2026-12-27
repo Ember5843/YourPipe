@@ -1,5 +1,13 @@
-import { AuthSessionManager, AuthAccountStatus, YoutubeJavaScriptPlayerManager, YoutubePlayerClientConfig } from 'youtube_core';
+import {
+  AuthSessionManager,
+  AuthAccountStatus,
+  YoutubeJavaScriptPlayerManager,
+  YoutubePlayerClientConfig,
+  currentSabrAuthContextKey,
+  clearPlaybackAuthSnapshots
+} from 'youtube_core';
 import web_webview from '@ohos.web.webview';
+import { sabrSessionStore } from 'mediaservice';
 import { SabrWebViewPoTokenProvider } from '../features/player/SabrWebViewPoTokenProvider';
 import { AppLog } from './AppLog';
 
@@ -7,13 +15,22 @@ const logger = AppLog.getInstance('AuthStateHelper');
 
 export class AuthStateHelper {
   /**
-   * Credential-rail fingerprint of the last observed auth state. Only
-   * Tracks rail, explicit account revision and playback auth policy; never credential material.
+   * Credential-rail fingerprint of the last observed auth state. Only tracks
+   * rail, explicit account revision and playback-auth policy; never credential material.
    */
   private static lastCredentialFingerprint: string = '';
+  /** Last active playback auth context key (captured AFTER endpoint reconcile). */
+  private static lastContextKey: string = '';
 
+  /**
+   * Single entry point after any auth-state mutation. Reconciles the per-state
+   * playback endpoint FIRST, then computes the effective context key, then
+   * handles credential-change retirement. Callers must not call
+   * reconcilePlaybackClient()/reset after this in a different order.
+   */
   static refresh(): void {
     const session = AuthSessionManager.getInstance() ?? undefined;
+    AuthStateHelper.reconcileInternal(session);
     const status = session ? session.getStatus() : new AuthAccountStatus();
     AppStorage.setOrCreate('authStatus', status);
     AuthStateHelper.resetIdentityIfCredentialChanged(session);
@@ -23,11 +40,15 @@ export class AuthStateHelper {
    * 登录态/鉴权开关变化后的统一后置动作：按当前有效播放鉴权重置 stream
    * client 选择（PipePipe reconcileYoutubePlayerClient：登录 → 配置的 auth
    * 端点（默认 mweb SABR），游客 → 配置的 guest 端点（默认 visionos）；
-   * 清除手动 pin）。启动、登录、登出、鉴权开关都必须走这里，
-   * 不要在调用点散落 resetToAuthDefault 及其参数推导。
+   * 清除手动 pin）。启动、登录、登出、鉴权开关都必须走这里。
    */
   static reconcilePlaybackClient(): void {
-    const session = AuthSessionManager.getInstance();
+    const session = AuthSessionManager.getInstance() ?? undefined;
+    AuthStateHelper.reconcileInternal(session);
+    AuthStateHelper.lastContextKey = currentSabrAuthContextKey();
+  }
+
+  private static reconcileInternal(session?: AuthSessionManager): void {
     const usePlaybackAuth = session?.isAuthEnabledForPlayback() === true;
     const oauthOnly = session?.hasTvAuthForPlayback() === true && session?.hasWebAuthForPlayback() !== true;
     YoutubePlayerClientConfig.resetToAuthDefault(usePlaybackAuth, oauthOnly);
@@ -37,40 +58,62 @@ export class AuthStateHelper {
 
   /**
    * 播放端点设置变更（Options → 播放端点）的统一后置动作：更新 per-state
-   * 配置并按当前鉴权态重选端点；身份 pin 与全部 pot 缓存随端点失效（visitor
-   * 绑定缓存不跨端点复用）。恢复默认设置也走这里。调用点负责清 prefetch 缓存
-   * 与处理进行中的播放。
+   * 配置并按当前鉴权态重选端点；端点不同会落到新的上下文隔离键，旧上下文的
+   * 身份/token 缓存保留给旧播放源与来回切换复用，不中止正在进行的旧会话。
+   * 若只改了另一个状态的端点（当前活动端点未变），当前上下文完全不受影响。
    */
   static applyPlayerClientConfig(guestClient: string, authClient: string): void {
+    const session = AuthSessionManager.getInstance() ?? undefined;
+    const prevCtx = currentSabrAuthContextKey();
     YoutubePlayerClientConfig.setConfiguredClients(guestClient, authClient);
-    AuthStateHelper.reconcilePlaybackClient();
-    YoutubeJavaScriptPlayerManager.resetSessionVisitorData();
-    SabrWebViewPoTokenProvider.getInstance().resetForAuthChange();
-    // The reset drops the warm flag; re-warm in the background so the next
-    // play does not pay the cold BotGuard bootstrap on the /player path.
-    SabrWebViewPoTokenProvider.getInstance().warmRuntime();
+    AuthStateHelper.reconcileInternal(session);
+    const nextCtx = currentSabrAuthContextKey();
+    AuthStateHelper.lastContextKey = nextCtx;
+    if (prevCtx !== nextCtx) {
+      // Warm the newly active context in the background; old context caches are
+      // kept intact (isolated by context key) for switch-back / still-playing source.
+      SabrWebViewPoTokenProvider.getInstance().warmRuntime();
+    }
     logger.info(`player client config applied guest=${guestClient} auth=${authClient} `
-      + `active=${YoutubePlayerClientConfig.getYoutubePlayerClient()}`);
+      + `active=${YoutubePlayerClientConfig.getYoutubePlayerClient()} prevCtx=${prevCtx} nextCtx=${nextCtx}`);
   }
 
   /**
-   * PipePipe LocalDomPoTokenProvider credential-bound cache isolation: tokens
-   * and the pinned visitor identity belong to the credential state they were
-   * minted under. On login/logout/rail change, drop the identity pin and all
-   * cached PoTokens so the next extraction re-pins under fresh credentials.
+   * - 凭据变更（登录 / 登出 / 换号 / 服务端清凭据）：所有旧上下文一起退役，
+   *   清身份 pin + token 缓存 + minter + 旧快照，并关闭所有旧播放 lease
+   *   （离线下载 `|dl` 不受影响）。
+   * - 仅播放鉴权策略 / 端点变化（同一批凭据）：新旧上下文键不同，旧上下文的
+   *   身份/token/minter 缓存保留给旧源与回切复用；不清理、不中止旧播放。
    */
   private static resetIdentityIfCredentialChanged(session?: AuthSessionManager): void {
     const fingerprint = AuthStateHelper.credentialFingerprint(session);
     const previous = AuthStateHelper.lastCredentialFingerprint;
     AuthStateHelper.lastCredentialFingerprint = fingerprint;
+    const prevCtx = AuthStateHelper.lastContextKey;
+    const nextCtx = currentSabrAuthContextKey();
+    AuthStateHelper.lastContextKey = nextCtx;
     // First observation (app startup): nothing pinned yet in this process.
     if (previous.length === 0 || previous === fingerprint) {
       return;
     }
-    logger.info(`auth credential rail changed (${previous} → ${fingerprint}); resetting session identity + pot caches`);
-    YoutubeJavaScriptPlayerManager.resetSessionVisitorData();
-    SabrWebViewPoTokenProvider.getInstance().resetForAuthChange();
-    // Re-warm against the new credential state in the background.
+    const credentialChanged = AuthStateHelper.credentialPart(previous)
+      !== AuthStateHelper.credentialPart(fingerprint);
+    if (credentialChanged) {
+      logger.info(`auth credentials changed (${previous} → ${fingerprint}); `
+        + 'retiring every old context identity + pot caches + playback leases');
+      YoutubeJavaScriptPlayerManager.resetAllSessionVisitorData();
+      YoutubeJavaScriptPlayerManager.resetPrewarmedVisitorData();
+      SabrWebViewPoTokenProvider.getInstance().resetForAuthChange();
+      clearPlaybackAuthSnapshots();
+      sabrSessionStore.closeAllPlaybackLeases('auth credentials changed');
+    } else {
+      // Policy toggle / endpoint change: old and new context keys differ, so
+      // the old context stays isolated and reusable (fast switch-back, old
+      // playing source keeps its own snapshot/session untouched).
+      logger.info(`playback auth policy changed (${previous} → ${fingerprint}); `
+        + `activating new ctx=${nextCtx} (old ctx=${prevCtx} kept isolated)`);
+    }
+    // Re-warm against the new state in the background.
     SabrWebViewPoTokenProvider.getInstance().warmRuntime();
   }
 
@@ -99,5 +142,11 @@ export class AuthStateHelper {
     const oauth = session.hasOauthCredentialStored();
     const rail = web && oauth ? 'both' : (web ? 'web' : (oauth ? 'oauth' : 'none'));
     return `${rail}|c${session.getCredentialRevision()}|playback=${session.isAuthEnabledForPlayback()}`;
+  }
+
+  /** `rail|c{revision}` — the credential identity part of a fingerprint. */
+  private static credentialPart(fingerprint: string): string {
+    const parts = fingerprint.split('|');
+    return parts.length >= 2 ? `${parts[0]}|${parts[1]}` : fingerprint;
   }
 }

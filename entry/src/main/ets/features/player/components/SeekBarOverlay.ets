@@ -18,7 +18,7 @@ export function getSponsorCategoryColor(category: string): string {
     case 'intro':
       return '#00FFFF';
     case 'outro':
-      return '#0202ED';
+      return '#4F6BFF';
     case 'preview':
       return '#008FD6';
     case 'music_offtopic':
@@ -447,6 +447,7 @@ export struct SeekPreviewBubble {
           .fontColor(Color.White)
           .fontSize(this.hasActiveFrame() ? 13 : 16)
           .fontWeight(FontWeight.Medium)
+          .fontFeature('"tnum" 1')
           .maxLines(1)
           .hitTestBehavior(HitTestMode.None)
 

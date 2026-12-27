@@ -6,6 +6,7 @@ import { Localization } from '../model/Localization';
 import { ContentCountry } from '../model/ContentCountry';
 import { ClientsConstants } from '../model/ClientsConstants';
 import { AuthSessionManager } from '../auth/AuthSessionManager';
+import { PlaybackAuthSnapshot } from '../auth/PlaybackAuthSnapshot';
 import { buildWebRailHeaders, SOCS_CONSENT_COOKIE } from '../auth/WebRailHeaders';
 import { ClientVersionGet } from '../common/WebClientVersionResolver';
 
@@ -82,14 +83,16 @@ export class YouTubeHttpClient implements ClientVersionGet {
     url: string,
     customHeaders?: Record<string, string | string[]>,
     withAuth: boolean = false,
-    withTvAuth: boolean = false
+    withTvAuth: boolean = false,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<http.HttpResponse> {
     const requestId = YouTubeHttpClient.nextRequestId();
     const target = YouTubeHttpClient.safeRequestTarget(url);
     const startedAt = Date.now();
     logger.info(`[NET] id=${requestId} phase=start method=GET target=${target} `
-      + `webAuth=${withAuth} tvAuth=${withTvAuth}`);
-    const headers = await this.prepareHeaders(customHeaders, url, withAuth, withTvAuth);
+      + `webAuth=${withAuth} tvAuth=${withTvAuth}`
+      + `${authSnapshot ? ' ctx=' + authSnapshot.contextKey : ''}`);
+    const headers = await this.prepareHeaders(customHeaders, url, withAuth, withTvAuth, authSnapshot);
     try {
       const response: http.HttpResponse = await this.downloader.request('GET', url, headers, undefined, this.localization);
       this.saveCookiesFromResponse(response, url);
@@ -114,14 +117,16 @@ export class YouTubeHttpClient implements ClientVersionGet {
     customHeaders?: Record<string, string | string[]>,
     contentType?: string,
     withAuth: boolean = false,
-    withTvAuth: boolean = false
+    withTvAuth: boolean = false,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<http.HttpResponse> {
     const requestId = YouTubeHttpClient.nextRequestId();
     const target = YouTubeHttpClient.safeRequestTarget(url);
     const startedAt = Date.now();
     logger.info(`[NET] id=${requestId} phase=start method=POST target=${target} `
-      + `webAuth=${withAuth} tvAuth=${withTvAuth} bytes=${data?.length ?? 0}`);
-    const headers = await this.prepareHeaders(customHeaders, url, withAuth, withTvAuth);
+      + `webAuth=${withAuth} tvAuth=${withTvAuth} bytes=${data?.length ?? 0}`
+      + `${authSnapshot ? ' ctx=' + authSnapshot.contextKey : ''}`);
+    const headers = await this.prepareHeaders(customHeaders, url, withAuth, withTvAuth, authSnapshot);
 
     const postHeaders: Record<string, string[]> = {};
     const headerKeys = Object.keys(headers);
@@ -158,10 +163,11 @@ export class YouTubeHttpClient implements ClientVersionGet {
     data?: object,
     customHeaders?: Record<string, string | string[]>,
     withAuth: boolean = false,
-    withTvAuth: boolean = false
+    withTvAuth: boolean = false,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<http.HttpResponse> {
     const jsonData = data ? JSON.stringify(data) : undefined;
-    return this.post(url, jsonData, customHeaders, 'application/json', withAuth, withTvAuth);
+    return this.post(url, jsonData, customHeaders, 'application/json', withAuth, withTvAuth, authSnapshot);
   }
 
   /**
@@ -254,20 +260,34 @@ export class YouTubeHttpClient implements ClientVersionGet {
    * playback overwrites the cookie header with the account cookie (no SOCS append).
    */
   private async injectWebAuthHeaders(
-    headers: Record<string, string | string[]>
+    headers: Record<string, string | string[]>,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<void> {
-    const activeAuthSession = this.authSession || AuthSessionManager.getInstance() || undefined;
-    if (!activeAuthSession || !activeAuthSession.hasWebAuthForPlayback()) {
-      return;
+    let cookieStr = '';
+    let authorization = '';
+    if (authSnapshot) {
+      if (!authSnapshot.hasWebAuth) {
+        return;
+      }
+      cookieStr = authSnapshot.webCookie;
+      authorization = await authSnapshot.getWebAuthorizationHeader() || '';
+      if (cookieStr.length === 0 && authorization.length === 0) {
+        return;
+      }
+    } else {
+      const activeAuthSession = this.authSession || AuthSessionManager.getInstance() || undefined;
+      if (!activeAuthSession || !activeAuthSession.hasWebAuthForPlayback()) {
+        return;
+      }
+      cookieStr = activeAuthSession.getCookieStringForPlayback() || '';
+      authorization = await activeAuthSession.getWebAuthorizationHeader() || '';
     }
-    const cookieStr = activeAuthSession.getCookieStringForPlayback() || '';
-    const authorization = await activeAuthSession.getWebAuthorizationHeader() || '';
     const built = buildWebRailHeaders(cookieStr, authorization, false);
     const builtKeys = Object.keys(built);
     for (let i = 0; i < builtKeys.length; i++) {
       headers[builtKeys[i]] = built[builtKeys[i]];
     }
-    logger.info('[NET] authRail=web cookie inject');
+    logger.info(`[NET] authRail=web cookie inject${authSnapshot ? ' ctx=' + authSnapshot.contextKey : ''}`);
   }
 
   /**
@@ -275,25 +295,45 @@ export class YouTubeHttpClient implements ClientVersionGet {
    * Never injects Cookie/SAPISIDHASH — SmartTube-style for TVHTML5 player/browse only.
    */
   private async injectTvAuthHeaders(
-    headers: Record<string, string | string[]>
+    headers: Record<string, string | string[]>,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<void> {
-    const activeAuthSession = this.authSession || AuthSessionManager.getInstance() || undefined;
-    if (!activeAuthSession || !activeAuthSession.hasTvAuthForPlayback()) {
-      return;
+    let authorization: string | undefined = undefined;
+    let pageId: string | undefined = undefined;
+    let tvVisitor: string | undefined = undefined;
+    let contextSuffix = '';
+    if (authSnapshot) {
+      if (!authSnapshot.hasTvAuth) {
+        return;
+      }
+      const activeAuthSession = this.authSession || AuthSessionManager.getInstance() || undefined;
+      if (!activeAuthSession) {
+        return;
+      }
+      authorization = await activeAuthSession.getTvAuthorizationHeaderForRevision(
+        authSnapshot.credentialRevision);
+      pageId = authSnapshot.tvPageId || undefined;
+      tvVisitor = authSnapshot.tvVisitorData || undefined;
+      contextSuffix = ` ctx=${authSnapshot.contextKey}`;
+    } else {
+      const activeAuthSession = this.authSession || AuthSessionManager.getInstance() || undefined;
+      if (!activeAuthSession || !activeAuthSession.hasTvAuthForPlayback()) {
+        return;
+      }
+      authorization = await activeAuthSession.getTvAuthorizationHeader();
+      pageId = activeAuthSession.getTvPageIdHeader();
+      tvVisitor = activeAuthSession.getTvVisitorData();
     }
-    const authorization = await activeAuthSession.getTvAuthorizationHeader();
     if (authorization && authorization.length > 0) {
       headers['Authorization'] = authorization;
-      const pageId = activeAuthSession.getTvPageIdHeader();
       if (pageId) {
         headers['X-Goog-Pageid'] = pageId;
       }
-      const tvVisitor = activeAuthSession.getTvVisitorData();
       if (tvVisitor && headers['X-Goog-Visitor-Id'] === undefined) {
         headers['X-Goog-Visitor-Id'] = tvVisitor;
       }
       headers['Referer'] = 'https://www.youtube.com/tv';
-      logger.info(`[NET] authRail=tv Bearer inject hasPageId=${!!pageId}`);
+      logger.info(`[NET] authRail=tv Bearer inject hasPageId=${!!pageId}${contextSuffix}`);
     }
   }
 
@@ -310,7 +350,8 @@ export class YouTubeHttpClient implements ClientVersionGet {
     customHeaders?: Record<string, string | string[]>,
     targetUrl?: string,
     withAuth: boolean = false,
-    withTvAuth: boolean = false
+    withTvAuth: boolean = false,
+    authSnapshot?: PlaybackAuthSnapshot
   ): Promise<Record<string, string | string[]>> {
     const headers: Record<string, string | string[]> = {};
 
@@ -356,10 +397,10 @@ export class YouTubeHttpClient implements ClientVersionGet {
 
       // 登录头必须调用方显式 opt-in；WEB 与 TV 互不串轨。
       if (withAuth) {
-        await this.injectWebAuthHeaders(headers);
+        await this.injectWebAuthHeaders(headers, authSnapshot);
       }
       if (withTvAuth) {
-        await this.injectTvAuthHeaders(headers);
+        await this.injectTvAuthHeaders(headers, authSnapshot);
       }
     }
 

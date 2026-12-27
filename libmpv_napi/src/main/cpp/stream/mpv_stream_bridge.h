@@ -28,6 +28,7 @@ public:
     void UnregisterStream(const std::string& urlOrId);
     void UpdateProxyJson(const std::string& proxyJson);
     void AbortAllInFlight();
+    void ResetErrorState();
     StreamMetrics SnapshotMetrics() const;
 
     // Registered via mpv_stream_cb_add_ro(mpv, "ypstream", nullptr, &MpvStreamBridge::OpenRoCallback)

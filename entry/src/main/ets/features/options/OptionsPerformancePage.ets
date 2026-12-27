@@ -79,7 +79,6 @@ export struct OptionsPerformancePage {
                 options: this.getBgVideoOffDelayOptions(),
                 selectedIndex: BACKGROUND_VIDEO_OFF_DELAY_LABELS.indexOf(
                   this.playbackConfig.backgroundVideoOffDelaySec),
-                fontColor: this.params.themeColor,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   const d = BACKGROUND_VIDEO_OFF_DELAY_LABELS[index] as BackgroundVideoOffDelay;
@@ -107,7 +106,6 @@ export struct OptionsPerformancePage {
               title: $r('app.string.yt_playback_gpu_rendering'),
               options: this.getGpuApiOptions(),
               selectedIndex: GPU_API_LABELS.indexOf(this.playbackConfig.gpuApi),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const api = GPU_API_LABELS[index];
@@ -119,7 +117,7 @@ export struct OptionsPerformancePage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           PlaybackSectionTitle({ title: $r('app.string.yt_section_buffer') })
@@ -132,7 +130,6 @@ export struct OptionsPerformancePage {
               title: $r('app.string.yt_playback_memory_cache'),
               options: this.getCacheSecsOptions(),
               selectedIndex: CACHE_SECS_LABELS.indexOf(this.playbackConfig.cacheSecs),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const secs = CACHE_SECS_LABELS[index];
@@ -146,7 +143,6 @@ export struct OptionsPerformancePage {
               title: $r('app.string.yt_playback_readahead'),
               options: this.getReadaheadOptions(),
               selectedIndex: DEMUXER_READAHEAD_LABELS.indexOf(this.playbackConfig.demuxerReadaheadSecs),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const secs = DEMUXER_READAHEAD_LABELS[index];
@@ -160,7 +156,6 @@ export struct OptionsPerformancePage {
               title: $r('app.string.yt_playback_buffer_size'),
               options: this.getMaxBytesOptions(),
               selectedIndex: DEMUXER_MAX_BYTES_LABELS.indexOf(this.playbackConfig.demuxerMaxBytes),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const bytes = DEMUXER_MAX_BYTES_LABELS[index];
@@ -172,7 +167,7 @@ export struct OptionsPerformancePage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           Column().height(24)

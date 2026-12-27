@@ -4,6 +4,7 @@
  * On load failure for YouTube /vi/ stills, steps down: maxres → hq720 → sd → hq → mq.
  */
 import { NetworkProxyStatus } from '../NetworkProxyConfig';
+import { FONT_CAPTION_M_VP } from './MediaCardTokens';
 
 @Component
 export struct MediaThumb {
@@ -30,7 +31,9 @@ export struct MediaThumb {
   @Prop fallbackImageUrl: string = '';
   /** 左上角角标（已本地化的短文本，例如 "AI"）；空串不显示。 */
   @Prop cornerLabel: string = '';
-  @Prop cornerLabelColor: string = '#E53935';
+  @Prop cornerLabelColor: string = '#D32F2F';
+  /** 右下角时长胶囊文本（非直播且非空时展示）。 */
+  @Prop durationText: string = '';
   @State private displayUrl: string = '';
   @State private fallbackIndex: number = 0;
   private fallbackUrls: string[] = [];
@@ -49,6 +52,10 @@ export struct MediaThumb {
       return this.placeholderColor;
     }
     return $r('app.color.yourtube_icon_hint');
+  }
+
+  private hasTopLeftBadges(): boolean {
+    return this.cornerLabel.length > 0 || this.isPremium || this.requiresMembership || this.typeLabel.length > 0;
   }
 
   private resetImageChain(url: string): void {
@@ -156,15 +163,49 @@ export struct MediaThumb {
           .radius(this.borderRadiusVp)
       }
 
-      if (this.cornerLabel.length > 0) {
-        Text(this.cornerLabel)
-          .fontSize(8)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(Color.White)
-          .backgroundColor(this.cornerLabelColor)
-          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
-          .borderRadius({ topLeft: 4, bottomRight: 6 })
-          .position({ x: 0, y: 0 })
+      if (this.hasTopLeftBadges()) {
+        Row({ space: 4 }) {
+          if (this.cornerLabel.length > 0) {
+            Text(this.cornerLabel)
+              .fontSize(FONT_CAPTION_M_VP)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .backgroundColor(this.cornerLabelColor)
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .borderRadius(4)
+          }
+
+          if (this.isPremium) {
+            Text($r('app.string.yt_label_premium'))
+              .fontSize(FONT_CAPTION_M_VP)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#1F1F1F')
+              .backgroundColor('#FFD700')
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .borderRadius(4)
+          }
+
+          if (this.requiresMembership) {
+            Text($r('app.string.yt_label_members_only'))
+              .fontSize(FONT_CAPTION_M_VP)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.yourtube_text_inverse'))
+              .backgroundColor('#15803D')
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .borderRadius(4)
+          }
+
+          if (this.typeLabel.length > 0) {
+            Text(this.typeLabel)
+              .fontSize(FONT_CAPTION_M_VP)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.yourtube_text_inverse'))
+              .backgroundColor('rgba(0, 0, 0, 0.72)')
+              .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+              .borderRadius(4)
+          }
+        }
+        .position({ x: 6, y: 6 })
       }
 
       if (this.showLive && this.isLive) {
@@ -172,43 +213,24 @@ export struct MediaThumb {
         Row({ space: 4 }) {
           Circle({ width: 6, height: 6 }).fill($r('app.color.yourtube_rec_indicator'))
           Text($r('app.string.yt_label_live'))
-            .fontSize(8)
+            .fontSize(FONT_CAPTION_M_VP)
             .fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.yourtube_text_inverse'))
         }
-        .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
         .backgroundColor($r('app.color.yourtube_bg_live_tag'))
-        .borderRadius({ topLeft: 4, bottomRight: 6 })
-      }
-
-      if (this.isPremium) {
-        Text($r('app.string.yt_label_premium'))
-          .fontSize(8)
-          .fontColor($r('app.color.yourtube_text_inverse'))
-          .backgroundColor('#FFD700')
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-          .borderRadius({ topLeft: 6, bottomRight: 6 })
-          .position({ x: 0, y: 0 })
-      }
-
-      if (this.requiresMembership) {
-        Text($r('app.string.yt_label_members_only'))
-          .fontSize(8)
-          .fontColor($r('app.color.yourtube_text_inverse'))
-          .backgroundColor('#1DB954')
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-          .borderRadius({ topLeft: 4, bottomRight: 6 })
-          .position({ x: 0, y: this.isPremium ? 20 : 0 })
-      }
-
-      if (this.typeLabel.length > 0) {
-        Text(this.typeLabel)
-          .fontSize(8)
-          .fontColor($r('app.color.yourtube_text_inverse'))
-          .backgroundColor($r('app.color.yourtube_bg_tag'))
-          .padding({ left: 4, right: 4, top: 2, bottom: 2 })
-          .borderRadius({ topLeft: 6, bottomRight: 6 })
-          .position({ x: 0, y: 0 })
+        .borderRadius(4)
+        .margin({ right: 6, bottom: 6 })
+      } else if (this.durationText.length > 0) {
+        Text(this.durationText)
+          .fontSize(FONT_CAPTION_M_VP)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Color.White)
+          .fontFeature('"tnum" 1')
+          .backgroundColor('rgba(0, 0, 0, 0.78)')
+          .padding({ left: 5, right: 5, top: 2, bottom: 2 })
+          .borderRadius(4)
+          .margin({ right: 6, bottom: 6 })
       }
     }
     .width(this.fillParent ? '100%' : this.widthVp)

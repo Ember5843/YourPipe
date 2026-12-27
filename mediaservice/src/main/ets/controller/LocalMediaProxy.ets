@@ -1,7 +1,7 @@
 import { StreamInfo } from '../model/VideoData';
 import Logger from '../utils/Logger';
 import { localProxyServer } from '../proxy/LocalProxyServer';
-import { makeEmptySession, StreamResource } from '../proxy/SessionStore';
+import { makeEmptySession, sessionStore, SessionStreamError, StreamResource } from '../proxy/SessionStore';
 import { sabrSessionStore, SabrLease } from '../sabr/SabrSessionStore';
 import { SabrTrackBuffer } from '../sabr/SabrTrackBuffer';
 import { ClientsConstants, YoutubeSabrFormatMeta, YoutubeSabrInfo } from 'youtube_core';
@@ -455,6 +455,13 @@ export class LocalMediaProxy {
     if (!sessionId) return;
     Logger.debug(TAG, `markSessionStale: ${sessionId}`);
     localProxyServer.markSessionStale(sessionId);
+  }
+
+  /** Fatal upstream stream error recorded on the loopback session (url_expired / proxy_auth). */
+  static getSessionStreamError(sessionId: string): SessionStreamError {
+    if (!sessionId) return '';
+    const session = sessionStore.get(sessionId);
+    return session?.streamError ?? '';
   }
 
   static stopAll(): void {

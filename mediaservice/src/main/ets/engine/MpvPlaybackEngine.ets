@@ -1,5 +1,6 @@
 import { MpvPlayerController, MediaStatus, PlaybackState as NativePlaybackState,
-  setHttpProxyEnv, updateStreamProxy, abortAllStreams, getStreamMetrics } from '@yourpipe/libmpv-napi';
+  setHttpProxyEnv, updateStreamProxy, abortAllStreams, resetStreamErrors,
+  getStreamMetrics } from '@yourpipe/libmpv-napi';
 import type { MediaInfo, NativeStreamProxyConfig } from '@yourpipe/libmpv-napi';
 import { PlaybackEngine, PlaybackEngineState, PlaybackState, PlaybackErrorCategory, PlaybackStats,
   EngineConfig } from './PlaybackEngine';
@@ -494,9 +495,14 @@ export class MpvPlaybackEngine implements PlaybackEngine {
       const directStartMs = isEdl ? 0 : this.pendingStartMs;
       // Shorts 单条循环：引擎重建后属性会丢，load 前按当前意图重写。
       ctrl.setProperty('loop-file', this.fileLoopEnabled ? 'inf' : 'no');
+      // Sync desired video-output mode before setMedia so native LoadMedia applies it
+      // atomically before loadfile opens the VO (without waking VO during idle teardown).
+      ctrl.setProperty('vid', this.videoOutputOn ? 'auto' : 'no');
       // 每次切源前统一重放音频滤镜链与音画延迟。
       this.applyAudioFilters(true);
       this.applyAudioDelay(true);
+      // New source: drop any fatal native stream error category from the previous load.
+      resetStreamErrors();
       ctrl.setMedia(this.sourceUrl, directStartMs);
       if (!isEdl) {
         // mpv's per-file start option performs the initial demuxer seek before the first frame.
@@ -726,6 +732,14 @@ export class MpvPlaybackEngine implements PlaybackEngine {
       return;
     }
     this.applyPendingSubtitle();
+  }
+
+  /**
+   * Reset cached video-output preference to ON during session teardown without
+   * sending vid=auto to MPV while the VO/surface is being torn down.
+   */
+  resetVideoOutputPreference(): void {
+    this.videoOutputOn = true;
   }
 
   /**
@@ -1048,6 +1062,18 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     return true;
   }
 
+  /**
+   * Map native StreamErrorCategory (stream_types.h) to the TS playback error category.
+   * 0 none / 1 network / 2 url_expired / 3 proxy_auth / 4 source.
+   */
+  private mapNativeStreamErrorCategory(raw: number): PlaybackErrorCategory {
+    if (raw === 2) return 'url_expired';
+    if (raw === 3) return 'proxy_auth';
+    if (raw === 4) return 'source';
+    // Keep legacy behavior for unknown / plain network failures: retryable network.
+    return 'network';
+  }
+
   private handleStatusUpdate(status: number): void {
     if (this.destroyed) return;
 
@@ -1080,10 +1106,23 @@ export class MpvPlaybackEngine implements PlaybackEngine {
 
     if (invalid && !this.hasError) {
       this.hasError = true;
-      this.errorMsg = '[mpv] playback error';
-      this.lastErrorCategory = 'network';
-        this.playWhenReady = false;
-      Logger.error(TAG, `playback error: status=0x${status.toString(16)}`);
+      let nativeCategory: number = 0;
+      try {
+        nativeCategory = getStreamMetrics().errorCategory;
+      } catch (_e) {
+        nativeCategory = 0;
+      }
+      this.lastErrorCategory = this.mapNativeStreamErrorCategory(nativeCategory);
+      if (this.lastErrorCategory === 'url_expired') {
+        this.errorMsg = '[mpv] playback error: stream url expired';
+      } else if (this.lastErrorCategory === 'proxy_auth') {
+        this.errorMsg = '[mpv] playback error: proxy auth required';
+      } else {
+        this.errorMsg = '[mpv] playback error';
+      }
+      this.playWhenReady = false;
+      Logger.error(TAG, `playback error: status=0x${status.toString(16)} `
+        + `category=${this.lastErrorCategory} nativeErrorCategory=${nativeCategory}`);
     } else if (!invalid && this.hasError && (loading || loaded || prepared)) {
       this.hasError = false;
       this.errorMsg = '';

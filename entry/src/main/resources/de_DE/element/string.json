@@ -609,6 +609,14 @@
             "value": "Wiedergabefehler, bitte erneut versuchen"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "Wiedergabelink ist abgelaufen, bitte erneut versuchen"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "Proxy-Authentifizierung fehlgeschlagen, bitte Proxy-Einstellungen prüfen"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "Keine Kommentare"
         },
@@ -1061,6 +1069,10 @@
             "value": "Übersetzungs-Engine"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge (Kostenlos)"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google Übersetzer (kostenlos)"
         },
@@ -1454,15 +1466,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "Empfohlen: Video und Audio sind bereits zusammengeführt"
+            "value": "Audio & Video kombiniert"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "Video und Audio werden separat heruntergeladen und zusammengeführt"
+            "value": "Getrennte Spuren zusammengeführt"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "A/V über SABR/UMP-Sitzungssegmente abrufen, dann zusammenführen (gleicher Stack wie Wiedergabe)"
+            "value": "SABR-Segmente zusammengeführt"
         },
         {
             "name": "yt_download_estimated_size",
@@ -1610,7 +1622,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "HLS-Segmente werden im Originalformat heruntergeladen und zu einer Datei zusammengefügt"
+            "value": "HLS-Segmente zusammengeführt"
         },
         {
             "name": "yt_video_count_format",
@@ -1781,10 +1793,6 @@
             "value": "Vor der Anmeldung"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. Dies ist ein Drittanbieter-YouTube-Client. Durch die Anmeldung können Ihre YouTube-Daten abgerufen werden, jedoch ohne aktive Schreibaktionen wie Bearbeiten, Löschen oder Kommentieren.\n\n2. Im angemeldeten Zustand ermöglicht die Konto-Wiedergabe den Zugriff auf altersbeschränkte Inhalte und vermeidet IP-Prüfungen, verursacht jedoch zusätzliche Wartezeit.\n\n3. Sie können den Datenzugriff frei steuern; entscheiden Sie je nach Nutzungserfahrung, ob Sie die angemeldete Wiedergabe aktivieren."
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "Weiter zur Anmeldung"
         },
@@ -1802,7 +1810,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "Unterstützt Cookie-Header (SID=...; SAPISID=...) und JSON aus EditThisCookie oder Cookie-Editor. SID und SAPISID bzw. __Secure-3PAPISID sind erforderlich."
+            "value": "SID und SAPISID / __Secure-3PAPISID erforderlich."
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "Feed, Abos, Verlauf, Suche"
+            "value": "Feed, Abos & Verlauf synchronisieren"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "Player-API und Stream-Auth"
+            "value": "Weniger Prüfungen & altersbeschränkte Videos"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "Ein Open-Source-YouTube-Client mit lokaler MPV-Wiedergabe und ohne Werbung – deine Daten bleiben auf deinem eigenen Gerät."
+            "value": "Werbefreie lokale MPV-Wiedergabe mit anpassbarer Qualität und Cache."
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "Bei YouTube anmelden"
+            "value": "Konto & Datenschutz"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "Melde dich unter „Einstellungen → Daten & Konto“ per Webseite oder QR-Code an. Nach der Anmeldung kannst du deine Abos, Playlists und andere Kontoinhalte sehen; der Gastmodus funktioniert auch ohne Anmeldung."
+            "value": "Als Gast nutzen oder anmelden, um Abos zu synchronisieren. Daten bleiben lokal."
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "Unter „Einstellungen → Wiedergabe“ kannst du die Standardqualität, die Qualität im Mobilfunknetz und die Cache-Dauer einstellen – spare Daten oder erhöhe die Qualität, ganz nach Bedarf."
+            "value": "Standardqualität und Cache-Dauer unter „Einstellungen → Wiedergabe“ anpassen."
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "Downloads und lokale Dateien"
+            "value": "Proxy & Offline"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "Videos können zum Offline-Ansehen heruntergeladen und auf dem Tab „Lokal“ verwaltet werden. „Gesamte App-Daten löschen“ löscht deine heruntergeladenen Dateien niemals."
+            "value": "Unterstützt HTTP/SOCKS5-Proxy und Downloads. „Alle Daten löschen“ entfernt auch heruntergeladene und importierte Dateien."
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "Zeigt während der Pause eine große Wiedergabe-Taste in der Bildmitte. Ausgeschaltet bleibt das Bild frei; Steuerung über Tippen oder die untere Leiste."
+            "value": "Zentrale Wiedergabetaste bei Pause"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "Audio-Video-Sync für Bluetooth oder Lautsprecher anpassen (-1000 bis +1000ms)"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "Noch keine Kanäle freigegeben. Im Player-Menü aktivierbar."
+            "value": "Keine Kanäle auf der Whitelist"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "Untertitel-Synchronisation feinjustieren (-5s bis +5s)"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "Zeigt die Meistgespielt-Kurve über der Fortschrittsleiste und schlägt nach dem Vorspulen den nächsten Höhepunkt vor."
+            "value": "Heatmap-Kurve & Sprung zum Höhepunkt"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube erzwingt eine Wartezeit von %d Sekunden vor der Wiedergabe"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "Wiedergabe-Token wird erneut überprüft…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. Dies ist ein Drittanbieter-YouTube-Client. Durch die Anmeldung können Ihre YouTube-Daten abgerufen werden, jedoch ohne aktive Schreibaktionen wie Bearbeiten, Löschen oder Kommentieren.\n\n2. Im angemeldeten Zustand ermöglicht die Konto-Wiedergabe den Zugriff auf altersbeschränkte Inhalte und vermeidet IP-Prüfungen, verursacht jedoch zusätzliche Wartezeit.\n\n3. Sie können den Datenzugriff frei steuern; entscheiden Sie je nach Nutzungserfahrung, ob Sie die angemeldete Wiedergabe aktivieren."
+            "value": "Die Anmeldung liest nur Abos, Verlauf und Wiedergabestreams ohne Änderungen am Konto. Anmeldedaten bleiben lokal auf dem Gerät."
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "Muxed Untertitel verlustfrei in eine einzelne .mkv-Datei. Einbrennen in Pixel wird nicht unterstützt; für eine separate .srt-Datei oben „Nur Untertitel“ wählen."
+            "value": "In Videodatei eingebettet"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "Speichert zusätzlich eine separate .srt-Datei neben dem Video."
+            "value": "Als separate .srt-Datei speichern"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "Lädt nur eine standardisierte .srt-Untertiteldatei ohne Audio/Video herunter."
+            "value": "Nur .srt-Untertitel speichern"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "Exportieren"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "SABR-Wiedergabe- & Seek-Stabilität: Falsche 2s-Backoff-Auslöser und Zeitachsenversatz beim Spulen/Starten behoben, SABR/PoToken-Zustände pro Auth-Kontext isoliert und Videoladefehler beseitigt"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "Player-Lebenszyklus, PiP & Native-Crash-Schutz: Einheitliche Sitzungsbereinigung und Surface-Prüfung bei Schließen, Videowechsel und PiP-Wiederherstellung gegen Abstürze, schwarze Bilder und blockierte Wiedereröffnung aus PiP"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "API-26-Design-Upgrade & UI-Feinschliff: Schalter für immersives Material, statisches Cover-Umgebungslicht, benutzerdefinierter HSV-Farbwähler, thematische Einstellungs-Icons, adaptive Menürichtung sowie verbesserte Suchleiste, Safe-Area und Listenanimationen"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "Dynamische Startseiten-Kategorien: Persönliche Konto-Kategoriechips im angemeldeten Zustand laden (für Gäste ausgeblendet) und beim Wechsel sanft nach oben scrollen"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "Audio-MiniBar & Wiedergabe-Effizienz: Zurück-Navigation im Nur-Audio-Modus minimiert in die schwebende HdsTabs-MiniBar (strikt exklusiv zu PiP); Live-Video-Blur entfernt, 10Hz-Root-Redraws bei ausgeblendeten Steuerelementen gestoppt und Stats-HUD isoliert"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "Zuverlässige Cover in der System-Mediensteuerung: Fehlende AVSession-Cover durch Dauer-Update-Races, fehlende 404-Thumbnail-Fallbacks und zu große PixelMaps behoben"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "Ausfallsichere Übersetzung & Untertitel-429-Fallback: Kostenlosen Microsoft-Edge-Übersetzer mit automatischem Multi-Routen-Failover und 429-Abklingzeit hinzugefügt; timedtext-Anfragen gedrosselt, automatischen Client-Übersetzungs-Fallback bei tlang-429 ergänzt und verwaiste Übersetzungsauswahlen behoben"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "TV-Login & 18+-Altersfreigabe behoben: An SmartTube-OAuth angepasst mit Live-TV-Client-Daten, visitorData, Brand-Account-pageId, US-Standard-Fallback und isoliertem TV-Bearer-Routing"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "Übersetzung & Player verfeinert: Klare Fehlerursachen bei Übersetzungsfehlern angezeigt und MPV-Event-/Shader-Last weiter reduziert"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "Zurück zu Alle"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "Flüssige Wiedergabe"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "Visuelle Effekte"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "Immersives Material"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "Cover-Umgebungslicht"
         }
     ]
 }

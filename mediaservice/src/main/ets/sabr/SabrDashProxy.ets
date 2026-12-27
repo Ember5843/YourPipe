@@ -12,6 +12,19 @@ function xml(value: string): string {
     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/**
+ * Kinds no retry can fix for this session: the attestation budget is spent, the
+ * reload budget is exhausted, the player URL expired/was forbidden, proxy auth
+ * failed, or the protocol itself is broken. Transient kinds ('protection' /
+ * 'no_media' / 'network' / 'segment_unavailable') keep the 502 retry path;
+ * 'closed' / 'beyond_end' have their own handling.
+ */
+function isTerminalSabrKind(kind: string): boolean {
+  return kind === 'attestation_required' || kind === 'reload_exhausted'
+    || kind === 'redirect' || kind === 'protocol'
+    || kind === 'url_expired' || kind === 'proxy_auth';
+}
+
 function durationIso(durationMs: number): string {
   const safe = Math.max(1, Math.floor(durationMs));
   const seconds = Math.floor(safe / 1000);
@@ -124,7 +137,8 @@ export function buildSabrDashManifest(session: DashSession): string {
 }
 
 export async function serveSabrDashSegment(conn: socket.TCPSocketConnection,
-  buffer: SabrTrackBuffer, segmentName: string, mimeType: string, headOnly: boolean): Promise<void> {
+  buffer: SabrTrackBuffer, segmentName: string, mimeType: string, headOnly: boolean,
+  session: DashSession): Promise<void> {
   const init = segmentName === 'init';
   const sequence = init ? -1 : parseInt(segmentName, 10);
   const minSeq = buffer.getStartSegment();
@@ -169,6 +183,35 @@ export async function serveSabrDashSegment(conn: socket.TCPSocketConnection,
       // logic plus the controller recovery ladder take over from here.
       Logger.warn(TAG, `upstream network failure → 502 itag=${buffer.getItag()} seq=${sequence}`);
       await conn.send({ data: encodeUtf8('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') });
+      return;
+    }
+    if (e instanceof SabrProtocolException && (e.kind === 'url_expired' || e.kind === 'proxy_auth')) {
+      // Typed stream error: record on the loopback session so the controller
+      // error ladder classifies MPV's read failure as url_expired/proxy_auth
+      // (PipePipe InvalidResponseCodeException 403/407 parity). 403 makes MPV
+      // fail the fetch instead of reconnecting into a spinner.
+      session.streamError = e.kind === 'url_expired' ? 'url_expired' : 'proxy_auth';
+      Logger.error(TAG, `terminal SABR ${e.kind} → 403 itag=${buffer.getItag()} seq=${sequence} `
+        + `error=${e.message}`);
+      try {
+        await conn.send({ data: encodeUtf8('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') });
+      } catch (_sendErr) {
+        // Socket already gone — nothing left to answer.
+      }
+      return;
+    }
+    if (e instanceof SabrProtocolException && isTerminalSabrKind(e.kind)) {
+      // Terminal for this session (attestation budget spent, reload exhausted,
+      // redirect/protocol error): retrying can never succeed, and a 5xx would
+      // make MPV reconnect forever behind a "still waiting" spinner. 403 fails
+      // the fetch so the player surfaces a real error instead.
+      Logger.error(TAG, `terminal SABR failure → 403 itag=${buffer.getItag()} seq=${sequence} `
+        + `kind=${e.kind} error=${e.message}`);
+      try {
+        await conn.send({ data: encodeUtf8('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n') });
+      } catch (_sendErr) {
+        // Socket already gone — nothing left to answer.
+      }
       return;
     }
     // Never leave MPV with a bare connection close: an unclassifiable read

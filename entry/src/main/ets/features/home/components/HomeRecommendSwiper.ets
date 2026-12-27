@@ -4,6 +4,7 @@ import { MediaThumb } from '../../../common/components/MediaThumb';
 import { VideoItemContextMenu } from '../../../common/components/VideoItemContextMenu';
 import { UIConfig } from '../../../common/AppState';
 import { customVibrator } from '../../../common/VibratorUtil';
+import { CardMenuRect, MenuPlacementUtil } from '../../../common/utils/MenuPlacementUtil';
 
 /**
  * Multi-card banner strategy:
@@ -33,6 +34,7 @@ struct HomeRecommendBannerPage {
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @StorageLink('uiConfig') uiConfig: UIConfig = new UIConfig();
   @State isShowContextMenu: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
 
   private handleOpen(): void {
     if (this.onOpenVideo) {
@@ -91,19 +93,22 @@ struct HomeRecommendBannerPage {
     .height('100%')
     .borderRadius(12)
     .clip(true)
-    .bindContextMenu(this.isShowContextMenu, this.bannerMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.1] },
-      placement: Placement.BottomRight,
-      aboutToAppear: () => {
-        if (this.uiConfig.isVibrate) {
-          customVibrator.vibratorTriggerOfHapticClockTimer();
-        }
-      },
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.bannerMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.1] },
+        aboutToAppear: () => {
+          if (this.uiConfig.isVibrate) {
+            customVibrator.vibratorTriggerOfHapticClockTimer();
+          }
+        },
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), true, false))
     .onClick(() => {
       this.handleOpen();
     })

@@ -71,6 +71,8 @@ struct StreamMetrics {
     int64_t totalBytesRead = 0;
     int32_t retryCount = 0;
     int32_t lastHttpStatus = 0;
+    /** Last fatal native stream error (StreamErrorCategory int), 0 = none. */
+    int32_t errorCategory = 0;
 };
 
 inline int64_t SteadyNowUs()

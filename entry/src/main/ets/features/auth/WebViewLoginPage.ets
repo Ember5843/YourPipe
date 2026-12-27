@@ -146,7 +146,7 @@ export struct WebViewLoginPage {
     }
 
     if (!this.commitCredential(credential)) return;
-    AuthStateHelper.reconcilePlaybackClient();
+    AuthStateHelper.refresh();
     logger.info('Login complete');
     this.state = LoginState.SUCCESS;
     if (this.onSuccess) {
@@ -225,7 +225,7 @@ export struct WebViewLoginPage {
       return;
     }
     if (!this.commitCredential(credential)) return;
-    AuthStateHelper.reconcilePlaybackClient();
+    AuthStateHelper.refresh();
     logger.info('Login complete (without pot)');
     this.state = LoginState.SUCCESS;
     if (this.onSuccess) {

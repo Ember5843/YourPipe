@@ -46,7 +46,7 @@ struct GesturePresetPickerDialog {
   build() {
     Column() {
       Text($r('app.string.yt_gesture_scheme_label'))
-        .fontSize(18)
+        .fontSize($r('sys.float.Title_extra_S'))
         .fontWeight(FontWeight.Bold)
         .fontColor($r('sys.color.font_primary'))
         .width('100%')
@@ -58,12 +58,12 @@ struct GesturePresetPickerDialog {
           Row({ space: 12 }) {
             Column({ space: 4 }) {
               Text(getGestureSchemeDisplay(preset))
-                .fontSize(16)
+                .fontSize($r('sys.float.Body_L'))
                 .fontWeight(FontWeight.Medium)
                 .fontColor($r('sys.color.font_primary'))
                 .width('100%')
               Text(this.presetSummary(preset))
-                .fontSize(12)
+                .fontSize($r('sys.float.Body_S'))
                 .fontColor($r('sys.color.font_secondary'))
                 .maxLines(2)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -80,6 +80,7 @@ struct GesturePresetPickerDialog {
           .padding({ left: 14, right: 12, top: 12, bottom: 12 })
           .borderRadius(12)
           .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => {
             this.onSelect?.(preset);
             this.controller?.close();
@@ -89,7 +90,7 @@ struct GesturePresetPickerDialog {
       .width('100%')
 
       Button($r('app.string.yt_action_cancel'))
-        .fontSize(15)
+        .fontSize($r('sys.float.Body_L'))
         .fontWeight(FontWeight.Medium)
         .width('100%')
         .height(40)
@@ -158,37 +159,6 @@ export struct OptionsGestureControlPage {
     return HOLD_SPEED_DELAYS.map(v => ({ value: getHoldSpeedDelayDisplay(v) } as SelectOption));
   }
 
-  /** 手势说明：按当前配置动态生成（关闭项显示「已关闭」）。 */
-  private helpLines(): string[] {
-    const t = (res: Resource): string => getContext().resourceManager.getStringSync(res.id);
-    const off = t($r('app.string.yt_gesture_help_off'));
-    const seekValue = t($r('app.string.yt_gesture_double_tap_seek'));
-    const lines: string[] = [];
-
-    lines.push(`${t($r('app.string.yt_gesture_help_single_tap'))}：`
-      + t($r('app.string.yt_gesture_help_single_tap_value')));
-
-    const action = this.playbackConfig.doubleTapAction;
-    const actionValue = action === 'seek'
-      ? `${seekValue} · ${this.playbackConfig.doubleTapSeekSeconds}s`
-      : (action === 'playpause'
-        ? t($r('app.string.yt_gesture_double_tap_playpause'))
-        : t($r('app.string.yt_gesture_double_tap_off')));
-    lines.push(`${t($r('app.string.yt_gesture_double_tap'))}：${actionValue}`);
-
-    lines.push(`${t($r('app.string.yt_gesture_help_swipe_horizontal'))}：`
-      + (this.playbackConfig.gestureSeekEnabled ? seekValue : off));
-    lines.push(`${t($r('app.string.yt_gesture_help_swipe_left'))}：`
-      + (this.playbackConfig.gestureBrightnessEnabled ? t($r('app.string.yt_gesture_help_brightness')) : off));
-    lines.push(`${t($r('app.string.yt_gesture_help_swipe_right'))}：`
-      + (this.playbackConfig.gestureVolumeEnabled ? t($r('app.string.yt_gesture_help_volume')) : off));
-    lines.push(`${t($r('app.string.yt_gesture_help_hold'))}：`
-      + (this.playbackConfig.holdSpeedEnabled
-        ? `${this.playbackConfig.holdSpeedValue}x · ${getHoldSpeedDelayDisplay(this.playbackConfig.holdSpeedDelayMs)}`
-        : off));
-    return lines;
-  }
-
   build() {
     Column() {
       List({ space: 6 }) {
@@ -216,7 +186,6 @@ export struct OptionsGestureControlPage {
               title: $r('app.string.yt_gesture_double_tap'),
               options: this.getDoubleTapOptions(),
               selectedIndex: DOUBLE_TAP_ACTION_LABELS.indexOf(this.playbackConfig.doubleTapAction),
-              fontColor: this.params.themeColor,
               transparentBackground: true,
               onChange: (index: number) => {
                 const action = DOUBLE_TAP_ACTION_LABELS[index];
@@ -231,7 +200,6 @@ export struct OptionsGestureControlPage {
                 title: $r('app.string.yt_gesture_double_tap_seek_seconds'),
                 options: this.getDoubleTapSeekOptions(),
                 selectedIndex: DOUBLE_TAP_SEEK_SECONDS.indexOf(this.playbackConfig.doubleTapSeekSeconds),
-                fontColor: this.params.themeColor,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   const secs = DOUBLE_TAP_SEEK_SECONDS[index];
@@ -244,7 +212,7 @@ export struct OptionsGestureControlPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         // ── 分项开关（滑动组 / 中央按钮 / 长按组） ──
         ListItem() {
@@ -256,7 +224,6 @@ export struct OptionsGestureControlPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_playback_gesture_seek'),
-              subtitle: $r('app.string.yt_playback_gesture_seek_subtitle'),
               isOn: this.playbackConfig.gestureSeekEnabled,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -282,7 +249,6 @@ export struct OptionsGestureControlPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_playback_gesture_brightness'),
-              subtitle: $r('app.string.yt_playback_gesture_brightness_subtitle'),
               isOn: this.playbackConfig.gestureBrightnessEnabled,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -295,7 +261,6 @@ export struct OptionsGestureControlPage {
           ListItem() {
             PlaybackToggleRow({
               title: $r('app.string.yt_playback_gesture_volume'),
-              subtitle: $r('app.string.yt_playback_gesture_volume_subtitle'),
               isOn: this.playbackConfig.gestureVolumeEnabled,
               themeColor: this.params.themeColor,
               transparentBackground: true,
@@ -324,7 +289,6 @@ export struct OptionsGestureControlPage {
                 title: $r('app.string.yt_playback_hold_speed_value'),
                 options: this.getHoldSpeedOptions(),
                 selectedIndex: HOLD_SPEED_VALUES.indexOf(this.playbackConfig.holdSpeedValue),
-                fontColor: this.params.themeColor,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   const v = HOLD_SPEED_VALUES[index];
@@ -338,7 +302,6 @@ export struct OptionsGestureControlPage {
                 title: $r('app.string.yt_playback_hold_speed_delay'),
                 options: this.getHoldSpeedDelayOptions(),
                 selectedIndex: HOLD_SPEED_DELAYS.indexOf(this.playbackConfig.holdSpeedDelayMs),
-                fontColor: this.params.themeColor,
                 transparentBackground: true,
                 onChange: (index: number) => {
                   const v = HOLD_SPEED_DELAYS[index];
@@ -351,31 +314,7 @@ export struct OptionsGestureControlPage {
         .backgroundColor($r('sys.color.comp_background_list_card'))
         .borderRadius(SECTION_CARD_RADIUS)
         .clip(true)
-        .divider({ strokeWidth: 1, color: $r('app.color.yourtube_divider'), startMargin: 16, endMargin: 16 })
-
-        // ── 手势说明（随当前配置动态生成） ──
-        ListItem() {
-          PlaybackSectionTitle({ title: $r('app.string.yt_gesture_help_title') })
-        }
-        .padding({ left: 0, right: 0 })
-
-        ListItemGroup() {
-          ListItem() {
-            Column({ space: 6 }) {
-              ForEach(this.helpLines(), (line: string) => {
-                Text(line)
-                  .fontSize(13)
-                  .fontColor($r('app.color.yourtube_text_secondary'))
-                  .width('100%')
-              }, (line: string) => line)
-            }
-            .width('100%')
-            .padding({ left: 16, right: 16, top: 12, bottom: 12 })
-          }
-        }
-        .backgroundColor($r('sys.color.comp_background_list_card'))
-        .borderRadius(SECTION_CARD_RADIUS)
-        .clip(true)
+        .divider({ strokeWidth: 0.5, color: $r('sys.color.comp_divider'), startMargin: 16, endMargin: 16 })
 
         ListItem() {
           Column().height(24)

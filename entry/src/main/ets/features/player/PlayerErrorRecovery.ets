@@ -1,8 +1,7 @@
 import { AuthAccountStatus, AuthSessionManager, AuthStage, YoutubePlayerClientConfig } from 'youtube_core';
 import { ActionHub } from '../../common/ActionHub';
 import { AuthStateHelper } from '../../common/AuthStateHelper';
-import { SabrWebViewPoTokenProvider } from './SabrWebViewPoTokenProvider';
-import { YoutubeJavaScriptPlayerManager } from 'youtube_core';
+import { currentSabrAuthContextKey } from 'youtube_core';
 
 export type ErrorRecoveryActionKind =
   'none'
@@ -81,7 +80,7 @@ export function buildErrorRecoveryPlan(
   }
 
   if (code === 'NO_STREAMS' || code === 'NO_PLAYABLE_URL' || code === 'EXTRACT_FAILED'
-    || code === 'PLAYBACK_FAILED') {
+    || code === 'PLAYBACK_FAILED' || code === 'PO_TOKEN_UNAVAILABLE') {
     return {
       actionKind: 'open_endpoint_settings',
       actionLabel: $r('app.string.yt_error_action_endpoint_settings'),
@@ -92,13 +91,9 @@ export function buildErrorRecoveryPlan(
   return { actionKind: 'none' };
 }
 
-/** Captures a lightweight snapshot of auth + active endpoint to detect changes after closing OptionsSheet. */
+/** Captures the full active context key + endpoint config to detect changes after closing OptionsSheet. */
 export function snapshotPlaybackAuthAndEndpoint(): string {
-  const session = AuthSessionManager.getInstance();
-  const rev = session?.getCredentialRevision() ?? 0;
-  const playAuth = session?.isAuthEnabledForPlayback() === true ? '1' : '0';
-  const client = YoutubePlayerClientConfig.getYoutubePlayerClient();
-  return `${rev}|${playAuth}|${client}`;
+  return `${currentSabrAuthContextKey()}|cfg:${YoutubePlayerClientConfig.getConfigurationKey()}`;
 }
 
 export function executeErrorRecoveryAction(
@@ -115,10 +110,9 @@ export function executeErrorRecoveryAction(
       if (session) {
         session.setAuthEnabled(true);
         session.setUseAuthForPlayback(true);
+        // refresh() reconciles the endpoint first and updates the tracked
+        // context key; old context stays isolated under its own key.
         AuthStateHelper.refresh();
-        AuthStateHelper.reconcilePlaybackClient();
-        YoutubeJavaScriptPlayerManager.resetSessionVisitorData();
-        SabrWebViewPoTokenProvider.getInstance().resetForAuthChange();
       }
       onRetryNow();
       break;

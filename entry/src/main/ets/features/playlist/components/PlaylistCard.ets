@@ -19,6 +19,7 @@ import {
   MEDIA_TITLE_SIZE
 } from '../../../common/components/MediaCardTokens';
 import { resolveResourceStr } from '../../../common/utils/ResourceStrUtil';
+import { CardMenuRect, MenuPlacementUtil } from '../../../common/utils/MenuPlacementUtil';
 
 interface ContextMenuItem {
   symbolStartIcon?: SymbolGlyphModifier;
@@ -42,6 +43,8 @@ export struct PlaylistCard {
   @StorageProp('uiConfig') uiConfig: UIConfig = new UIConfig();
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @State isShowContextMenu: boolean = false;
+  @State private menuOpenedByButton: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
 
   private getPlaylistId(): string {
     return (this.playlist.playlistId || '').trim();
@@ -312,6 +315,7 @@ export struct PlaylistCard {
           })
           .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
           .onClick(() => {
+            this.menuOpenedByButton = true;
             this.isShowContextMenu = true;
           });
         }
@@ -334,17 +338,19 @@ export struct PlaylistCard {
       offsetY: MEDIA_CARD_SHADOW_OFFSET_Y
     })
     .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-    .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.06] },
-      placement: Placement.BottomRight,
-      enableArrow: false,
-      backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
-      hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.06] },
+        enableArrow: false,
+        hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), false, this.menuOpenedByButton))
     .onClick(() => {
       if (this.enableOpen) {
         this.actionHub.openPlaylist(this.playlist);
@@ -352,6 +358,7 @@ export struct PlaylistCard {
     })
     .gesture(LongPressGesture()
       .onAction(() => {
+        this.menuOpenedByButton = false;
         this.isShowContextMenu = true;
       }));
   }

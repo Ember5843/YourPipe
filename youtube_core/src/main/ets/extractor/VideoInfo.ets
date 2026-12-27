@@ -428,6 +428,9 @@ export class VideoInfo {
   // 解密后的流信息列表
   streams: StreamInfo[];
 
+  /** Playback auth context capsule key this extraction ran under (safe to log). */
+  authContextKey?: string;
+
   // Manifest URLs (deobfuscated, for live/DASH playback)
   hlsUrl?: string;
   dashMpdUrl?: string;

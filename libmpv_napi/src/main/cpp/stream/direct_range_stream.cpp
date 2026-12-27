@@ -330,10 +330,16 @@ void DirectRangeStream::RunFetchWorker(std::shared_ptr<ActiveFetch> af)
 
         if (hr.status == HttpFetchStatus::HTTP_URL_EXPIRED) {
             fatalErrorCategory_.store(static_cast<int32_t>(StreamErrorCategory::URL_EXPIRED));
+            if (counters_) {
+                counters_->errorCategory.store(static_cast<int32_t>(StreamErrorCategory::URL_EXPIRED));
+            }
             break;
         }
         if (hr.status == HttpFetchStatus::HTTP_PROXY_AUTH) {
             fatalErrorCategory_.store(static_cast<int32_t>(StreamErrorCategory::PROXY_AUTH));
+            if (counters_) {
+                counters_->errorCategory.store(static_cast<int32_t>(StreamErrorCategory::PROXY_AUTH));
+            }
             break;
         }
         if (af->abort.load() || canceled_.load() || closed_.load()) {
@@ -366,6 +372,9 @@ void DirectRangeStream::RunFetchWorker(std::shared_ptr<ActiveFetch> af)
 
         if (attempt >= maxRetries) {
             fatalErrorCategory_.store(static_cast<int32_t>(StreamErrorCategory::NETWORK));
+            if (counters_) {
+                counters_->errorCategory.store(static_cast<int32_t>(StreamErrorCategory::NETWORK));
+            }
             break;
         }
 

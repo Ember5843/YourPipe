@@ -190,12 +190,23 @@ class FormatProgress {
       return;
     }
     const startSeq = this.firstSequence >= 0 ? this.firstSequence : minSeq;
-    const endSeq = this.lastSequence;
-    const duration = Math.max(0, this.bufferedEndMs - this.startTimeMs);
+    const endLimit = this.getEndSegmentNumber();
+    const endSeq = endLimit >= minSeq
+      ? Math.min(this.lastSequence, endLimit)
+      : this.lastSequence;
+    if (endSeq < startSeq) {
+      return;
+    }
+    const exactStartMs = Math.max(0, this.getSegmentStartMs(startSeq));
+    const exactEndMs = this.getSegmentEndMs(endSeq);
+    const startMs = exactStartMs >= 0 ? exactStartMs : this.startTimeMs;
+    const duration = exactEndMs >= startMs
+      ? Math.max(0, exactEndMs - startMs)
+      : Math.max(0, this.bufferedEndMs - startMs);
     ranges.push(SabrBufferedRange.fromProgress(
       this.format,
-      this.startTimeMs,
-      duration > 0 ? duration : 0,
+      startMs,
+      duration,
       startSeq,
       endSeq
     ));
@@ -206,29 +217,19 @@ class FormatProgress {
   }
 
   shrinkTo(targetMs: number): void {
-    if (targetMs < this.bufferedEndMs) {
-      this.bufferedEndMs = Math.max(0, targetMs);
-    }
-    const minSeq = this.minSequence();
-    // Soft reset sequence tracking near seek target; next headers re-fill.
-    this.firstSequence = -1;
-    this.lastSequence = Math.max(minSeq - 1, this.getSegmentNumberAtOrAfterTimeMs(targetMs) - 1);
-    this.aheadSegments.clear();
+    const targetSeq = this.getSegmentNumberAtOrAfterTimeMs(Math.max(0, targetMs));
+    this.jumpToSequence(targetSeq);
   }
 
   /**
    * Cold seek: claim everything before target as buffered so the server streams
    * from target instead of filling the skipped span (PipePipe jumpBufferedTo).
+   * Aligns bufferedEndMs to the exact end boundary of endSeq so durationMs and
+   * endSegmentIndex in SabrBufferedRange never disagree.
    */
   jumpTo(targetMs: number): void {
-    const t = Math.max(0, targetMs);
-    this.bufferedEndMs = t;
-    this.startTimeMs = this.isPostLive ? this.postLiveStartTimeMs : 0;
-    const minSeq = this.minSequence();
-    const endSeq = Math.max(minSeq - 1, this.getSegmentNumberAtOrAfterTimeMs(t) - 1);
-    this.firstSequence = endSeq >= minSeq ? minSeq : -1;
-    this.lastSequence = endSeq;
-    this.aheadSegments.clear();
+    const targetSeq = this.getSegmentNumberAtOrAfterTimeMs(Math.max(0, targetMs));
+    this.jumpToSequence(targetSeq);
   }
 
   /**
@@ -382,6 +383,11 @@ export class YoutubeSabrStreamState {
   private writeTopLevelPlayerTimeMs: boolean = true;
   private playbackRate: number = 1.0;
   /**
+   * Per-track server read-ahead byte budget hint (ClientAbrState fields 74/75,
+   * PipePipe PR #132/#137). 1 = small playback batches; 0 = omit (offline download).
+   */
+  private bufferByteBudget: number = 0;
+  /**
    * Measured downlink throughput in bits/s (PipePipe updateBandwidthEstimate).
    * -1 = not measured yet; the UMP request then falls back to the static
    * bitrate estimate (PipePipe activeBitrateEstimate).
@@ -436,7 +442,7 @@ export class YoutubeSabrStreamState {
       this.liveSeekableStartTimeMs, this.liveSeekableEndTimeMs);
   }
 
-  ingest(response: SabrDecodedResponse): boolean {
+  ingest(response: SabrDecodedResponse, skipMediaProgress: boolean = false): boolean {
     let progressed = false;
     if (response.nextRequestPolicy) {
       if (response.nextRequestPolicy.playbackCookie) {
@@ -453,14 +459,16 @@ export class YoutubeSabrStreamState {
       }
     }
     this.syncPostLiveWindows();
-    for (const header of response.mediaHeaders) {
-      const progress = this.findProgressForItag(header.itag);
-      if (progress) {
-        progressed = progress.observeHeader(header) || progressed;
+    if (!skipMediaProgress) {
+      for (const header of response.mediaHeaders) {
+        const progress = this.findProgressForItag(header.itag);
+        if (progress) {
+          progressed = progress.observeHeader(header) || progressed;
+        }
       }
-    }
-    for (const segment of response.segments) {
-      progressed = this.ingestSegment(segment) || progressed;
+      for (const segment of response.segments) {
+        progressed = this.ingestSegment(segment) || progressed;
+      }
     }
     for (const update of response.sabrContextUpdates) {
       this.ingestContextUpdate(update);
@@ -665,6 +673,14 @@ export class YoutubeSabrStreamState {
     return this.playbackRate;
   }
 
+  getBufferByteBudget(): number {
+    return this.bufferByteBudget;
+  }
+
+  setBufferByteBudget(bytes: number): void {
+    this.bufferByteBudget = bytes > 0 ? Math.floor(bytes) : 0;
+  }
+
   /**
    * Last measured downlink throughput in bits/s, or -1 when nothing was measured yet.
    * PipePipe YoutubeSabrSession.getBandwidthEstimate — the UMP request prefers this
@@ -741,10 +757,24 @@ export class YoutubeSabrStreamState {
     return unsent;
   }
 
-  prepareForSeek(targetMs: number): void {
+  prepareForSeek(
+    targetMs: number,
+    primaryFormat?: YoutubeSabrFormatMeta,
+    primarySequence?: number
+  ): void {
     const t = Math.max(0, targetMs);
     this.setPlayerTimeMsOverride(t);
-    this.clearPlaybackCookie();
+    // PipePipe SabrMediaBridge parity: NEVER clear playbackCookie on seek.
+    // playbackCookie carries YouTube's server-side SABR session continuity;
+    // wiping it makes the server re-issue NEXT_REQUEST_POLICY { backoffTimeMs: 2000 }.
+    // Only resetProtocolState() (attestation retry) clears playbackCookie.
+    if (primaryFormat && primarySequence !== undefined && primarySequence >= 0) {
+      const primary = this.findProgressForItag(primaryFormat.itag);
+      const companion = primary === this.audio ? this.video : this.audio;
+      primary?.jumpToSequence(primarySequence);
+      companion.jumpTo(t);
+      return;
+    }
     const edge = this.getMinBufferedEndMs();
     if (t + 500 < edge) {
       this.audio.shrinkTo(t);
@@ -765,7 +795,7 @@ export class YoutubeSabrStreamState {
     const targetMs = Math.max(0, progress.getSegmentStartMs(sequenceNumber));
     progress.jumpToSequence(sequenceNumber);
     this.setPlayerTimeMsOverride(targetMs);
-    this.clearPlaybackCookie();
+    // Keep playbackCookie intact (PipePipe parity).
   }
 
   private isAudioEnabled(): boolean {

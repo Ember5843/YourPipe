@@ -1,14 +1,15 @@
+import { LengthMetrics } from '@kit.ArkUI';
 import { ActionHub } from '../../common/ActionHub';
 import { VideoItem } from 'youtube_core';
 import { customAnimationUtil } from '../../common/AnimationUtil';
 import { UIConfig } from '../AppState';
+import { DEFAULT_THEME_PRIMARY, ThemeColorUtil } from '../ThemeColorUtil';
+import { CardMenuRect, MenuPlacementUtil } from '../utils/MenuPlacementUtil';
 import { MediaThumb } from './MediaThumb';
 import { VideoItemContextMenu } from './VideoItemContextMenu';
 import { resolveResourceStr } from '../utils/ResourceStrUtil';
 import {
   MEDIA_CARD_RADIUS,
-  MEDIA_CARD_SHADOW_OFFSET_Y,
-  MEDIA_CARD_SHADOW_RADIUS,
   MEDIA_LIST_THUMB_GAP,
   MEDIA_LIST_THUMB_HEIGHT,
   MEDIA_LIST_THUMB_WIDTH,
@@ -24,11 +25,11 @@ const MORE_BTN_SIZE: number = 28;
  * Shared video content shell.
  * layoutMode: 'list' = horizontal row (title + top-right more button / author / meta),
  * 'grid' = vertical card (title + top-right more button / full-width author · meta).
+ * Reuse boundary lives on VideoCard / VideoCardGrid so LazyForEach recycles directly.
  */
-@Reusable
 @Component
 export struct VideoMediaCard {
-  @StorageProp('themePrimaryColor') themePrimary: string = '#E53935';
+  @StorageProp('themePrimaryColor') themePrimary: string = DEFAULT_THEME_PRIMARY;
   @Prop video: VideoItem;
   /** 'list' | 'grid' */
   @Prop layoutMode: string = 'list';
@@ -40,13 +41,28 @@ export struct VideoMediaCard {
   @Prop showViewCount: boolean = true;
   @Prop showLiveTag: boolean = true;
   @Prop useFavoriteToggle: boolean = false;
+  @Prop @Watch('onReuseTickChange') reuseTick: number = 0;
   onOpenVideo?: (video: VideoItem) => void;
-  @StorageProp('uiConfig') uiConfig: UIConfig = new UIConfig();
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   @State isShowContextMenu: boolean = false;
+  @State private menuOpenedByButton: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
 
-  aboutToReuse(_params: Record<string, Object>): void {
+  private onReuseTickChange(): void {
     this.isShowContextMenu = false;
+  }
+
+  private getClickEffect(): ClickEffect | null {
+    const cfg = AppStorage.get<UIConfig>('uiConfig');
+    if (cfg) {
+      return customAnimationUtil.isClickEffect(cfg);
+    }
+    return { level: ClickEffectLevel.MIDDLE, scale: 0.95 };
+  }
+
+  private getHapticFeedbackMode(): HapticFeedbackMode {
+    const cfg = AppStorage.get<UIConfig>('uiConfig');
+    return (cfg ? cfg.isVibrate : true) ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED;
   }
 
   private isGrid(): boolean {
@@ -64,14 +80,18 @@ export struct VideoMediaCard {
       return '';
     }
     try {
-      return getContext().resourceManager.getStringSync($r('app.string.yt_exp_ai_badge').id);
+      const ctx = this.getUIContext().getHostContext();
+      if (ctx) {
+        return ctx.resourceManager.getStringSync($r('app.string.yt_exp_ai_badge').id);
+      }
+      return 'AI';
     } catch (_e) {
       return 'AI';
     }
   }
 
   private aiBadgeColor(): string {
-    return this.video.aiListFlag === 'warn' ? '#F59E0B' : '#E53935';
+    return this.video.aiListFlag === 'warn' ? '#F59E0B' : '#D32F2F';
   }
 
   private handleOpen(): void {
@@ -99,22 +119,19 @@ export struct VideoMediaCard {
   @Builder
   MoreMenuButton() {
     Button({ type: ButtonType.Circle, stateEffect: true }) {
-      SymbolGlyph($r('sys.symbol.plus'))
+      SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
-        .fontColor([$r('sys.color.icon_primary')])
+        .fontColor([$r('sys.color.icon_secondary')])
     }
     .width(MORE_BTN_SIZE)
     .height(MORE_BTN_SIZE)
+    .responseRegion({ x: -6, y: -6, width: 40, height: 40 })
     .backgroundColor($r('sys.color.comp_background_tertiary'))
-    .shadow({
-      radius: 4,
-      color: '#18000000',
-      offsetX: 0,
-      offsetY: 1
-    })
-    .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
+    .hoverEffect(HoverEffect.Highlight)
+    .clickEffect(this.getClickEffect())
     .onClick(() => {
+      this.menuOpenedByButton = true;
       this.isShowContextMenu = true;
     })
   }
@@ -136,7 +153,8 @@ export struct VideoMediaCard {
       typeLabel: this.getTypeLabelText(),
       fallbackImageUrl: this.video.originalThumbnailUrl || '',
       cornerLabel: this.aiBadgeText(),
-      cornerLabelColor: this.aiBadgeColor()
+      cornerLabelColor: this.aiBadgeColor(),
+      durationText: this.video.durationText || ''
     })
   }
 
@@ -156,7 +174,8 @@ export struct VideoMediaCard {
       typeLabel: this.getTypeLabelText(),
       fallbackImageUrl: this.video.originalThumbnailUrl || '',
       cornerLabel: this.aiBadgeText(),
-      cornerLabelColor: this.aiBadgeColor()
+      cornerLabelColor: this.aiBadgeColor(),
+      durationText: this.video.durationText || ''
     })
       .margin({ right: MEDIA_LIST_THUMB_GAP })
   }
@@ -307,30 +326,34 @@ export struct VideoMediaCard {
       .borderRadius(MEDIA_CARD_RADIUS)
       // clip 让顶部通栏图服从卡片圆角（ThumbBlockGrid 的图自身圆角已归零）
       .clip(true)
-      .backgroundColor($r('app.color.yourtube_bg_surface'))
-      .shadow({
-        radius: MEDIA_CARD_SHADOW_RADIUS,
-        color: $r('app.color.yourtube_shadow'),
-        offsetX: 0,
-        offsetY: MEDIA_CARD_SHADOW_OFFSET_Y
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .hoverEffect(HoverEffect.Highlight)
+      .focusable(true)
+      .focusBox({
+        margin: LengthMetrics.vp(2),
+        strokeColor: ThemeColorUtil.focusStrokeColor(this.themePrimary),
+        strokeWidth: LengthMetrics.vp(2)
       })
-      .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-      .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder, {
-        preview: MenuPreviewMode.IMAGE,
-        previewAnimationOptions: { scale: [1.0, 1.06] },
-        placement: Placement.BottomRight,
-        enableArrow: false,
-        backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
-        hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
-        aboutToDisappear: () => {
-          this.isShowContextMenu = false;
-        }
+      .clickEffect(this.getClickEffect())
+      .onAreaChange((_oldVal: Area, newVal: Area) => {
+        MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
       })
+      .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder,
+        MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+          preview: MenuPreviewMode.IMAGE,
+          previewAnimationOptions: { scale: [1.0, 1.06] },
+          enableArrow: false,
+          hapticFeedbackMode: this.getHapticFeedbackMode(),
+          aboutToDisappear: () => {
+            this.isShowContextMenu = false;
+          }
+        }, this.cardRect, this.getUIContext(), true, this.menuOpenedByButton))
       .onClick(() => {
         this.handleOpen();
       })
       .gesture(LongPressGesture()
         .onAction(() => {
+          this.menuOpenedByButton = false;
           this.isShowContextMenu = true;
         }))
     } else {
@@ -342,30 +365,34 @@ export struct VideoMediaCard {
       .padding({ left: 10, right: 6, top: 8, bottom: 8 })
       .alignItems(VerticalAlign.Top)
       .borderRadius(MEDIA_CARD_RADIUS)
-      .backgroundColor($r('app.color.yourtube_bg_surface'))
-      .shadow({
-        radius: MEDIA_CARD_SHADOW_RADIUS,
-        color: $r('app.color.yourtube_shadow'),
-        offsetX: 0,
-        offsetY: MEDIA_CARD_SHADOW_OFFSET_Y
+      .backgroundColor($r('sys.color.comp_background_list_card'))
+      .hoverEffect(HoverEffect.Highlight)
+      .focusable(true)
+      .focusBox({
+        margin: LengthMetrics.vp(2),
+        strokeColor: ThemeColorUtil.focusStrokeColor(this.themePrimary),
+        strokeWidth: LengthMetrics.vp(2)
       })
-      .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
-      .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder, {
-        preview: MenuPreviewMode.IMAGE,
-        previewAnimationOptions: { scale: [1.0, 1.06] },
-        placement: Placement.BottomRight,
-        enableArrow: false,
-        backgroundBlurStyle: BlurStyle.COMPONENT_ULTRA_THICK,
-        hapticFeedbackMode: this.uiConfig.isVibrate ? HapticFeedbackMode.ENABLED : HapticFeedbackMode.DISABLED,
-        aboutToDisappear: () => {
-          this.isShowContextMenu = false;
-        }
+      .clickEffect(this.getClickEffect())
+      .onAreaChange((_oldVal: Area, newVal: Area) => {
+        MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
       })
+      .bindContextMenu(this.isShowContextMenu, this.contextMenuBuilder,
+        MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+          preview: MenuPreviewMode.IMAGE,
+          previewAnimationOptions: { scale: [1.0, 1.06] },
+          enableArrow: false,
+          hapticFeedbackMode: this.getHapticFeedbackMode(),
+          aboutToDisappear: () => {
+            this.isShowContextMenu = false;
+          }
+        }, this.cardRect, this.getUIContext(), false, this.menuOpenedByButton))
       .onClick(() => {
         this.handleOpen();
       })
       .gesture(LongPressGesture()
         .onAction(() => {
+          this.menuOpenedByButton = false;
           this.isShowContextMenu = true;
         }))
     }

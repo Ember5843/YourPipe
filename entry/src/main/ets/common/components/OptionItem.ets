@@ -1,3 +1,5 @@
+import { SECTION_CARD_RADIUS } from './MediaCardTokens';
+
 @Component
 export struct OptionItem {
   @Prop icon: Resource | undefined = undefined;
@@ -6,7 +8,7 @@ export struct OptionItem {
   @Prop title: ResourceStr = '';
   @Prop subtitle: ResourceStr = '';
   @Prop showChevron: boolean = true;
-  @Prop iconColor: ResourceColor = '#E53935';
+  @Prop iconColor: ResourceColor = $r('sys.color.icon_primary');
   @Prop clickEffectEnabled: ClickEffect | null = null;
   @Prop transparentBackground: boolean = false;
   @Prop subtitleMaxLines: number = 1;
@@ -39,7 +41,7 @@ export struct OptionItem {
       Column() {
         Text(this.title)
           .fontWeight(FontWeight.Medium)
-          .fontSize(16)
+          .fontSize($r('sys.float.Body_L'))
           .fontColor($r('sys.color.font_primary'))
 
         if (this.subtitle) {
@@ -48,8 +50,8 @@ export struct OptionItem {
             .fontColor($r('sys.color.font_secondary'))
             .maxLines(this.subtitleMaxLines)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .margin({ top: 4 })
-            .fontSize(13)
+            .margin({ top: 3 })
+            .fontSize($r('sys.float.Body_S'))
         }
       }
       .layoutWeight(1)
@@ -63,8 +65,9 @@ export struct OptionItem {
     }
     .RowStyle()
     .alignItems(VerticalAlign.Center)
-    .borderRadius(this.transparentBackground ? 0 : 16)
+    .borderRadius(this.transparentBackground ? 0 : SECTION_CARD_RADIUS)
     .backgroundColor(this.transparentBackground ? Color.Transparent : $r('sys.color.comp_background_list_card'))
+    .hoverEffect(HoverEffect.Highlight)
     .clickEffect(this.clickEffectEnabled)
     .onClick(() => {
       if (this.onClickAction) {

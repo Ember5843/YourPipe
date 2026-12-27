@@ -58,6 +58,8 @@ export class PiPManager {
   private restoreStopped: boolean = false;
   /** Session ID that created the current PiPController; late events from older sessions are ignored. */
   private ownerSessionId: number = 0;
+  /** True only while a system PiP window has been requested/started and not yet stopped. */
+  private isSystemPipStarted: boolean = false;
   private lastDestroyStopPromise: Promise<void> | null = null;
   private playbackStateListener = (state: PlaybackState): void => {
     this.hasPlaybackState = true;
@@ -147,10 +149,17 @@ export class PiPManager {
    */
   async init(ctx: common.UIAbilityContext, videoWidth: number, videoHeight: number): Promise<boolean> {
     this.attachPlaybackStateSource();
+    const currentSessionId = PlayerSession.getInstance().sessionId;
     if (this.isInitialized && this.pipController) {
-      this.updateContentSize(videoWidth, videoHeight);
-      this.applyPlaybackStateToPiP();
-      return true;
+      if (this.ownerSessionId === currentSessionId
+        && this.boundComponentController === this.componentController) {
+        this.updateContentSize(videoWidth, videoHeight);
+        this.applyPlaybackStateToPiP();
+        return true;
+      }
+      // Controller belongs to an older session or a replaced XComponentController: recycle cleanly.
+      logger.info(`${TAG} init replacing stale controller ownerSession=${this.ownerSessionId} currentSession=${currentSessionId}`);
+      this.destroy();
     }
     if (this.isCreatingController) {
       logger.info(`${TAG} init skipped: controller creation in progress`);
@@ -188,7 +197,8 @@ export class PiPManager {
       this.pipController = created;
       this.ownerSessionId = creatingSessionId;
       this.boundComponentController = this.componentController;
-      this.registerCallbacks(creatingSessionId);
+      this.isSystemPipStarted = false;
+      this.registerCallbacks(created, creatingSessionId);
       this.pipController.setAutoStartEnabled(this.desiredAutoStart);
       this.isInitialized = true;
       this.applyPlaybackStateToPiP();
@@ -202,15 +212,12 @@ export class PiPManager {
     }
   }
 
-  private registerCallbacks(boundSessionId: number): void {
-    if (!this.pipController) {
-      return;
-    }
-    this.pipController.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
-      this.onStateChange(state, reason, boundSessionId);
+  private registerCallbacks(ctrl: PiPWindow.PiPController, boundSessionId: number): void {
+    ctrl.on('stateChange', (state: PiPWindow.PiPState, reason: string) => {
+      this.onStateChange(ctrl, state, reason, boundSessionId);
     });
-    this.pipController.on('controlEvent', (param: PiPWindow.ControlEventParam) => {
-      this.onControlEvent(param, boundSessionId);
+    ctrl.on('controlEvent', (param: PiPWindow.ControlEventParam) => {
+      this.onControlEvent(ctrl, param, boundSessionId);
     });
   }
 
@@ -230,8 +237,23 @@ export class PiPManager {
     }
   }
 
-  private onStateChange(state: PiPWindow.PiPState, reason: string, boundSessionId: number): void {
+  private onStateChange(
+    sourceController: PiPWindow.PiPController,
+    state: PiPWindow.PiPState,
+    reason: string,
+    boundSessionId: number
+  ): void {
     logger.info(`${TAG} onStateChange state=${state} reason=${reason} session=${boundSessionId}`);
+    if (this.suppressStopFor === sourceController && state === PiPWindow.PiPState.STOPPED) {
+      this.suppressStopFor = null;
+      PlayerPresentation.onPipStopped(false);
+      logger.info(`${TAG} STOPPED ignored: matched intentionally-destroyed controller`);
+      return;
+    }
+    if (this.pipController !== null && this.pipController !== sourceController) {
+      logger.info(`${TAG} ignoring stateChange from superseded PiPController state=${state} session=${boundSessionId}`);
+      return;
+    }
     const session = PlayerSession.getInstance();
     if (boundSessionId > 0 && boundSessionId !== session.sessionId) {
       logger.info(`${TAG} ignoring stale PiP stateChange state=${state} oldSession=${boundSessionId} currentSession=${session.sessionId}`);
@@ -239,16 +261,10 @@ export class PiPManager {
     }
     switch (state) {
       case PiPWindow.PiPState.ABOUT_TO_START:
-        // 即将进入 PiP：系统正在把主页 XComponent 的 surface 接管到悬浮窗，
-        // 此时主页 XComponent 依然在正常渲染最后一帧。若现在就 mount 占位层
-        // 会突然覆盖在画面上，与系统的缩放动画并行造成"闪一下"。延迟到 STARTED
-        // （悬浮窗已就位、主页 surface 已腾空）再 mount，视觉过渡平滑。
+        this.isSystemPipStarted = true;
         break;
       case PiPWindow.PiPState.STARTED:
-        // 已进入 PiP：surface 已被悬浮窗接管。
-        // Back→PiP keeps handoff pending until page disappears so the full page
-        // never flashes "画中画运行中" before navPathStack.pop().
-        // Home auto-start has no handoff → placeholder can cover the empty surface.
+        this.isSystemPipStarted = true;
         session.setPiPActive(true);
         if (!session.isPipHandoffPending) {
           session.completePipHandoff();
@@ -258,49 +274,21 @@ export class PiPManager {
         this.applyPlaybackStateToPiP();
         break;
       case PiPWindow.PiPState.ABOUT_TO_STOP:
-        // 即将退出 PiP（关闭、要释放或要恢复都会先走这一步）：系统准备把 surface
-        // 还回主页。提前 unmount 占位层让主页 XComponent 露出，与系统缩放动画
-        // 同步过渡；否则要等到 STOPPED 才 unmount，悬浮窗已消失而占位层还在，
-        // 会出现"先黑屏闪一下再露画面"。
-        // End the enter-handoff HERE, not in page aboutToDisappear: the system
-        // keeps the popped PlayerPage alive across the whole PiP lifetime (it is
-        // needed for restore), so pipHandoffPending would still be true when the
-        // delete branch below calls session.release() — the retain guard would
-        // swallow it and leave a dangling player after the PiP window closes.
         session.completePipHandoff();
-        // Closing the PiP panel is equivalent to destroying the playback page.
-        // Stop MPV before WMS destroys the PiP surface; waiting until STOPPED
-        // leaves gpu-next rendering into a dead swapchain and produces
-        // VK_ERROR_SURFACE_LOST_KHR. Restore keeps rendering for hand-back.
-        // DELETE MUST BE CHECKED FIRST: a delete reason is unambiguous user-close
-        // and can never be part of a restore sequence. Restore flags may be stale
-        // (on devices where the restored page never re-fires aboutToAppear/
-        // onPageShow, completePageRestore is only reached via the 8s watchdog);
-        // letting isRestoreInProgress win here would swallow the close and leave
-        // a dangling player — exactly the "restore → PiP again → close" bug.
         if (this.isDeleteReason(reason)) {
           logger.info(`${TAG} ABOUT_TO_STOP via ${reason}, release session before surface teardown`);
-          // This controller belongs to the playback page that is being closed.
-          // Invalidate it immediately: a subsequent page can call init() before
-          // STOPPED arrives, and must wait for its own XComponent.onLoad rather
-          // than create a PiPController with this dead surface controller.
           this.componentController = null;
-          // Closing the PiP window means closing playback altogether.  Release
-          // MPV while the PiP surface is still valid so its Vulkan swapchain is
-          // destroyed before WindowManager removes the surface.
+          this.isSystemPipStarted = false;
           this.restoreStopped = false;
           this.clearRestoreWatchdog();
           session.setPipRestoring(false);
           session.setPiPActive(false);
-          // Force: closing the PiP window is an explicit teardown of playback,
-          // the retain guard must never veto it (dangling player otherwise).
-          session.release(true);
+          // Force + fromPipStop=true: PiP itself is already stopping; do not re-entrantly call stopPiP().
+          session.release(true, true);
           PlayerPresentation.onPipStopped(false);
           session.setPiPActive(false);
           break;
         }
-        // Restore hand-back must never release media/queue even if reason text
-        // is ambiguous on some devices (ABOUT_TO_RESTORE may already be set).
         if (this.isRestoreInProgress(session) || this.isRestoreReason(reason)) {
           logger.info(`${TAG} ABOUT_TO_STOP restore path reason=${reason}; retain media`);
           session.setPiPActive(false);
@@ -309,7 +297,6 @@ export class PiPManager {
         session.setPiPActive(false);
         break;
       case PiPWindow.PiPState.ABOUT_TO_RESTORE:
-        // 点 PiP 恢复按钮：立刻清占位层，避免系统还原出的播放页先闪「画中画运行中」。
         this.restoreStopped = false;
         session.setPiPActive(false);
         session.setPipRestoring(true);
@@ -319,32 +306,15 @@ export class PiPManager {
         }
         break;
       case PiPWindow.PiPState.STOPPED:
-        // 兜底：极端情况下没收到 ABOUT_TO_STOP（系统直接 STOPPED），这里再保险
-        // 一次。正常时机已经在 ABOUT_TO_STOP 处理过，这里 setPiPActive(false)
-        // 是幂等的，不会再触发 UI 抖动。
+        this.isSystemPipStarted = false;
         session.setPiPActive(false);
-        // panelActionRestore / restore flags：恢复到播放页，跳过清理。
-        // requestDelete：用户主动关闭 PiP → release。
-        // 其它原因：仅在非 restore 时关闭媒体；误判会清空 ADHOC 队列并杀死引擎。
-        if (this.suppressStopFor) {
-          this.suppressStopFor = null;
-          PlayerPresentation.onPipStopped(false);
-          logger.info(`${TAG} STOPPED ignored: old PiP was intentionally replaced`);
-        } else if (this.isDeleteReason(reason)) {
-          // Delete first (same rule as ABOUT_TO_STOP): unambiguous user-close
-          // must win over possibly-stale restore flags.
+        if (this.isDeleteReason(reason)) {
           logger.info(`${TAG} STOPPED via ${reason}, release session + destroy pipController`);
           PlayerPresentation.onPipStopped(false);
           this.restoreStopped = false;
           this.clearRestoreWatchdog();
           session.setPipRestoring(false);
-          // Force: same explicit-teardown semantics as the ABOUT_TO_STOP delete
-          // branch (this is the fallback when ABOUT_TO_STOP was never delivered).
-          session.release(true);
-          // 销毁 PiPController 本身：它持有已销毁播放页的旧 XComponentController，
-          // 若残留，下次播新视频 init() 会复用它，导致系统重绑 surface 失败
-          // (SetXComponentController: swap xComponent failed / OnInitXComponentController failed)。
-          // destroy 后 isInitialized=false，下次 init 重建绑定新 XComponentController 的干净控制器。
+          session.release(true, true);
           this.destroy();
         } else if (this.isRestoreInProgress(session) || this.isRestoreReason(reason)) {
           logger.info(`${TAG} STOPPED restore path reason=${reason}; retain media/queue`);
@@ -356,21 +326,18 @@ export class PiPManager {
           PlayerPresentation.onPipStopped(false);
           this.handleDefaultPipStop();
         }
-        // Media retain (session.isPipRestoring) stays true until PlayerPage
-        // finishes attach; only clear when this STOPPED was not a restore.
         if (!this.isRestoreInProgress(session)) {
           this.clearRestoreWatchdog();
         }
         break;
       case PiPWindow.PiPState.ERROR:
         logger.error(`${TAG} PiP error: ${reason}`);
+        this.isSystemPipStarted = false;
         const failedDuringRestore = this.isRestoreInProgress(session);
         session.cancelPipHandoff();
         session.setPiPActive(false);
         PlayerPresentation.onPipStopped(false);
         if (failedDuringRestore) {
-          // Keep media alive: restore UI may still rebind the existing session.
-          // Only drop PiP controller bookkeeping; do not release()/clear queue.
           logger.error(`${TAG} PiP restore failed; keep media session for page rebind`);
           this.restoreStopped = false;
           this.clearRestoreWatchdog();
@@ -393,8 +360,16 @@ export class PiPManager {
     }
   }
 
-  private onControlEvent(param: PiPWindow.ControlEventParam, boundSessionId: number): void {
+  private onControlEvent(
+    sourceController: PiPWindow.PiPController,
+    param: PiPWindow.ControlEventParam,
+    boundSessionId: number
+  ): void {
     logger.info(`${TAG} onControlEvent controlType=${param.controlType} status=${param.status} session=${boundSessionId}`);
+    if (this.pipController !== null && this.pipController !== sourceController) {
+      logger.info(`${TAG} ignoring controlEvent from superseded PiPController`);
+      return;
+    }
     const session = PlayerSession.getInstance();
     if (boundSessionId > 0 && boundSessionId !== session.sessionId) {
       logger.info(`${TAG} ignoring stale PiP controlEvent oldSession=${boundSessionId} currentSession=${session.sessionId}`);
@@ -435,11 +410,13 @@ export class PiPManager {
       logger.warn(`${TAG} startPiP failed: controller not created`);
       return false;
     }
+    this.isSystemPipStarted = true;
     try {
       await this.pipController.startPiP();
       logger.info(`${TAG} startPiP success`);
       return true;
     } catch (e) {
+      this.isSystemPipStarted = false;
       logger.error(`${TAG} startPiP failed: ${e}`);
       return false;
     }
@@ -452,6 +429,10 @@ export class PiPManager {
     if (!this.pipController) {
       return;
     }
+    if (!this.isSystemPipStarted && !PlayerSession.getInstance().isPiPActive) {
+      return;
+    }
+    this.isSystemPipStarted = false;
     try {
       await this.pipController.stopPiP();
       logger.info(`${TAG} stopPiP success`);
@@ -569,16 +550,16 @@ export class PiPManager {
    *   aboutToDisappear still retains media (restore-error soft cleanup).
    */
   destroy(clearSessionRestore: boolean = true): void {
-    // 先关闭系统 PiP 窗口再置空控制器：否则 PiP 激活时点新视频走 destroy，
-    // app 侧控制器没了但系统悬浮窗还在，成为孤儿窗口导致状态错乱。
     const ctrl = this.pipController;
+    const session = PlayerSession.getInstance();
+    const shouldStopSystemPip = this.isSystemPipStarted
+      || session.isPiPActive
+      || session.isPipHandoffPending;
+    this.isSystemPipStarted = false;
     this.lastDestroyStopPromise = null;
-    if (ctrl) {
-      // Scope suppression to this controller instance: it covers a STOPPED that was
-      // already queued before unregisterCallbacks() below takes effect, and it is
-      // released as soon as stopPiP() settles. It must never leak into the next
-      // controller generation (a stale flag previously swallowed a legitimate
-      // restore STOPPED and permanently broke the PiP surface rebind).
+    if (ctrl && shouldStopSystemPip) {
+      // Only call stopPiP() when a system PiP window was actually started/requested.
+      // Calling stopPiP() on an idle (init-only) controller throws "window is not created".
       this.suppressStopFor = ctrl;
       const stopTask: Promise<void> = ctrl.stopPiP().then(() => {
         logger.info(`${TAG} stopPiP during destroy completed`);
@@ -593,9 +574,6 @@ export class PiPManager {
         }
       });
       this.lastDestroyStopPromise = stopTask;
-      // Safety net: if the stopPiP() promise never settles (system hang), the
-      // suppression must still expire — a stuck flag would swallow the next
-      // controller's legitimate STOPPED and recreate the dangling-player bug.
       setTimeout(() => {
         if (this.suppressStopFor === ctrl) {
           this.suppressStopFor = null;
@@ -610,13 +588,9 @@ export class PiPManager {
     this.isInitialized = false;
     this.restoreStopped = false;
     if (clearSessionRestore) {
-      PlayerSession.getInstance().setPipRestoring(false);
+      session.setPipRestoring(false);
     }
-    // requestDelete 在 ABOUT_TO_STOP 中已经清除了旧页面 controller。其他 destroy
-    // 场景可能仍会复用同一个页面，因此这里不做无条件清理。
-    // 同步清 PiP 激活标志，避免占位层/返回键误判残留。
-    PlayerSession.getInstance().setPiPActive(false);
-    // 清待初始化缓存，避免冷重置后残留旧参数误触发 init。
+    session.setPiPActive(false);
     this.pendingInitCtx = null;
     this.pendingRestoreComponentController = null;
     this.clearRestoreWatchdog();
@@ -732,7 +706,7 @@ export class PiPManager {
     // PiP is gone and this was not a restore: keeping media alive without any
     // window or surface is exactly the dangling-player state. Force teardown.
     logger.info(`${TAG} default PiP stop -> close media session`);
-    session.release(true);
+    session.release(true, true);
   }
 
   private isRestoreInProgress(session: PlayerSession): boolean {

@@ -4,10 +4,10 @@ export struct PlaybackSectionTitle {
 
   build() {
     Text(this.title)
-      .fontSize(13)
-      .fontColor($r('app.color.yourtube_text_hint'))
+      .fontSize($r('sys.float.Subtitle_S'))
+      .fontColor($r('sys.color.font_secondary'))
       .fontWeight(FontWeight.Medium)
-      .margin({ left: 8, top: 16, bottom: 6 })
+      .margin({ left: 8, top: 16, bottom: 8 })
       .width('100%')
   }
 }

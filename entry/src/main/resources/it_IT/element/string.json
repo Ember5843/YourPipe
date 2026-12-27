@@ -653,6 +653,14 @@
             "value": "Errore di riproduzione, riprova"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "Il link di riproduzione è scaduto, riprova"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "Autenticazione proxy non riuscita, controlla le impostazioni del proxy"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "Nessun commento"
         },
@@ -1258,15 +1266,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "Consigliato: video e audio già uniti, nessuna elaborazione aggiuntiva"
+            "value": "Audio e video uniti"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "Video e audio scaricati separatamente, poi uniti automaticamente"
+            "value": "Tracce separate unite"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "Scarica audio/video in segmenti tramite sessione SABR/UMP, poi li unisce (stesso stack della riproduzione)"
+            "value": "Segmenti SABR uniti"
         },
         {
             "name": "yt_download_estimated_size",
@@ -1457,6 +1465,10 @@
             "value": "Motore di traduzione"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge (Gratuito)"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google Traduttore (gratuito)"
         },
@@ -1610,7 +1622,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "I segmenti HLS verranno scaricati nel formato originale e uniti in un unico file"
+            "value": "Segmenti HLS uniti"
         },
         {
             "name": "yt_video_count_format",
@@ -1781,10 +1793,6 @@
             "value": "Prima di accedere"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. Questo è un client YouTube di terze parti. L'accesso consente di recuperare i tuoi dati YouTube, ma non supporta azioni attive come modifiche, eliminazioni o commenti.\n\n2. Con l'accesso effettuato, la riproduzione autenticata consente di vedere contenuti con limiti di età ed evitare blocchi IP, ma comporta un tempo di attesa aggiuntivo.\n\n3. Puoi gestire liberamente i limiti di accesso ai dati YouTube; scegli in base alla tua esperienza se attivare la riproduzione con account."
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "Continua con l'accesso"
         },
@@ -1802,11 +1810,11 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "Supporta il formato header (SID=...; SAPISID=...) e il JSON esportato da EditThisCookie o Cookie-Editor. Sono richiesti SID e SAPISID o __Secure-3PAPISID."
+            "value": "Richiede SID e SAPISID / __Secure-3PAPISID."
         },
         {
             "name": "yt_cookie_import_placeholder",
-            "value": "SID=...; SAPISID=... o JSON dei cookie"
+            "value": "SID=...; SAPISID=... o Cookie JSON"
         },
         {
             "name": "yt_cookie_verifying",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "Feed, iscrizioni, cronologia, ricerca"
+            "value": "Sincronizza feed, iscrizioni e cronologia"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "Autenticazione API player e stream"
+            "value": "Meno verifiche e video con limiti d'età"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "Un client YouTube open source di terze parti: riproduzione MPV locale, senza pubblicità, i dati restano sul tuo dispositivo."
+            "value": "Riproduzione locale MPV senza pubblicità, con qualità e cache personalizzabili."
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "Accedi all'account YouTube"
+            "value": "Account e privacy"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "Accedi tramite pagina web o codice QR in Impostazioni → Dati e account. Dopo l'accesso puoi vedere iscrizioni, playlist e altri contenuti dell'account; anche la modalità ospite funziona senza accesso."
+            "value": "Naviga come ospite o accedi per sincronizzare le iscrizioni. Dati solo sul dispositivo."
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "In Impostazioni → Riproduzione puoi impostare qualità predefinita, qualità su rete mobile e durata della cache — risparmia dati o aumenta la qualità come preferisci."
+            "value": "Regola qualità predefinita e durata della cache in «Impostazioni → Riproduzione»."
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "Download e file locali"
+            "value": "Proxy e offline"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "I video possono essere scaricati per la visione offline e sono gestiti nella scheda Locale. «Cancella tutti i dati» non elimina mai i file scaricati."
+            "value": "Supporta proxy HTTP/SOCKS5 e download offline. «Cancella tutti i dati» elimina anche i file scaricati e importati."
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "Mostra un grande pulsante di riproduzione al centro durante la pausa. Disattivato il fotogramma resta pulito; si controlla toccando o con la barra inferiore."
+            "value": "Pulsante centrale in pausa"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "Regola la sincronizzazione per Bluetooth o altoparlanti (-1000 a +1000ms)"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "Nessun canale in lista bianca. Attivalo dal menu del lettore."
+            "value": "Nessun canale nella whitelist"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "Regola la sincronizzazione dei sottotitoli (-5s a +5s)"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "Mostra il grafico delle parti più riviste sopra la barra di avanzamento e suggerisce di saltare al picco successivo dopo aver mandato avanti."
+            "value": "Mappa di calore e salto al picco"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube impone un'attesa di %d secondi prima di continuare la riproduzione"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "Riverifica del token di riproduzione…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. Questo è un client YouTube di terze parti. L'accesso consente di recuperare i tuoi dati YouTube, ma non supporta azioni attive come modifiche, eliminazioni o commenti.\n\n2. Con l'accesso effettuato, la riproduzione autenticata consente di vedere contenuti con limiti di età ed evitare blocchi IP, ma comporta un tempo di attesa aggiuntivo.\n\n3. Puoi gestire liberamente i limiti di accesso ai dati YouTube; scegli in base alla tua esperienza se attivare la riproduzione con account."
+            "value": "L'accesso legge solo iscrizioni, cronologia e flussi di riproduzione senza modificare l'account. Le credenziali restano sul dispositivo."
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "Multiplexa senza perdite in un unico file .mkv. La stampa fissa nei pixel non è supportata; scegli 'Solo sottotitoli' sopra per salvare un .srt separato."
+            "value": "Incorporato nel file video"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "Salva un file .srt separato accanto al video."
+            "value": "Salvato come file .srt separato"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "Scarica e salva solo un file .srt standard senza scaricare video o audio."
+            "value": "Salva solo sottotitolo .srt"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "Esporta"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "Stabilità riproduzione e ricerca SABR: risolti falsi blocchi di 2 s e disallineamenti temporali in avvio/seek, isolamento SABR/PoToken per contesto di autenticazione ed errori di caricamento video"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "Ciclo di vita player, PiP e prevenzione crash nativi: pulizia sessione e controllo Surface unificati su chiusura, cambio video e ripristino da PiP"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "Aggiornamento visivo API 26 e rifiniture UI: selettore materiale immersivo, bagliore ambientale statico della copertina, selettore HSV personalizzato con icone impostazioni a tema, menu adattivi e miglioramenti a ricerca, safe-area e animazioni liste"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "Categorie dinamiche nella Home: caricamento delle categorie consigliate dell'account quando connessi (nascoste agli ospiti) con scorrimento fluido in cima"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "MiniBar fluttuante solo audio ed efficienza player: tornando indietro in modalità solo audio la riproduzione passa alla MiniBar HdsTabs (mutuamente esclusiva con PiP); rimosso il blur live per ridurre consumi GPU, eliminati i ridisegni a 10 Hz a controlli nascosti e HUD statistiche isolato"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "Copertine affidabili nei controlli multimediali di sistema: risolte le copertine AVSession mancanti dovute a race condition sulla durata, miniature 404 senza fallback e PixelMap troppo grandi"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "Traduzione multi-rotta e fallback sottotitoli 429: aggiunto Microsoft Edge gratuito con failover automatico e cooldown 429; richieste timedtext ridotte, traduzione client automatica in caso di 429 su tlang e rimozione delle selezioni tradotte orfane"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "Fix login TV e contenuti 18+: allineato a SmartTube con recupero dinamico di credenziali TV e visitorData, supporto pageId, fallback paese US e instradamento TV Bearer isolato"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "Traduzione e player: mostrati i motivi dettagliati in caso di errore di traduzione e ulteriore riduzione del carico eventi/shader MPV"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "Torna a Tutti"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "Riproduzione fluida"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "Effetti visivi"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "Materiale immersivo"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "Luce ambientale copertina"
         }
     ]
 }

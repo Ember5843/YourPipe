@@ -11,6 +11,15 @@ import { LlmClient } from './translate/LlmClient';
 const logger = AppLog.getInstance('TranslationService');
 
 const GTEX_URL = 'https://translate.googleapis.com/translate_a/single';
+const GOOGLE_CLIENTS5_URL = 'https://clients5.google.com/translate_a/t';
+const EDGE_AUTH_URL = 'https://edge.microsoft.com/translate/auth';
+const EDGE_TRANSLATE_URL = 'https://api-edge.cognitive.microsofttranslator.com/translate';
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+const EDGE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0';
+const ROUTE_COOLDOWN_RATE_LIMIT_MS = 10 * 60 * 1000;
+const ROUTE_COOLDOWN_TRANSIENT_MS = 2 * 60 * 1000;
 
 interface LibreRequest {
   q: string | string[];
@@ -97,6 +106,10 @@ export class TranslationService {
   }
   private static cache: Map<string, string> = new Map();
   private static readonly MAX_CACHE_ENTRIES: number = 500;
+  private static routeCooldownUntil: Map<string, number> = new Map();
+  private static edgeToken: string = '';
+  private static edgeTokenExpiresAtMs: number = 0;
+  private static edgeTokenInFlight: Promise<string> | null = null;
 
   /** Google language code for the app's current display language. */
   static targetLanguage(): string {
@@ -122,20 +135,22 @@ export class TranslationService {
   }
 
   private static toGoogleCode(applied: string): string {
-    if (applied.startsWith('zh-Hans')) {
+    const trimmed = applied.trim();
+    const lower = trimmed.toLowerCase();
+    if (lower === 'zh-cn' || lower.startsWith('zh-hans') || lower === 'zh') {
       return 'zh-CN';
     }
-    if (applied.startsWith('zh-HK')) {
+    if (lower === 'zh-hk') {
       return 'zh-HK';
     }
-    if (applied.startsWith('zh-TW')) {
+    if (lower === 'zh-tw' || lower.startsWith('zh-hant')) {
       return 'zh-TW';
     }
-    if (applied.startsWith('en')) {
+    if (lower.startsWith('en')) {
       return 'en';
     }
-    const dash = applied.indexOf('-');
-    return dash > 0 ? applied.substring(0, dash) : applied;
+    const dash = trimmed.indexOf('-');
+    return dash > 0 ? trimmed.substring(0, dash) : trimmed;
   }
 
   /** Translation is offered for every non-empty comment. */
@@ -193,8 +208,8 @@ export class TranslationService {
     logger.info(`translateBatch start engine=${cfg.engine} tl=${target} lines=${texts.length}`);
     try {
       let out: string[];
-      if (cfg.engine === 'gtx') {
-        out = await TranslationService.translateGtxBatch(texts, target);
+      if (cfg.engine === 'gtx' || cfg.engine === 'edge') {
+        out = await TranslationService.translateFreeBatchWithFailover(texts, target, cfg.engine);
       } else if (cfg.engine === 'google') {
         out = await TranslationService.translateGoogleBatch(texts, target, cfg);
       } else if (cfg.engine === 'llm') {
@@ -271,6 +286,7 @@ export class TranslationService {
 
   private static async dispatch(text: string, target: string, cfg: LlmTranslateConfig): Promise<string> {
     switch (cfg.engine) {
+      case 'edge': return TranslationService.translateFreeWithFailover(text, target, 'edge', cfg);
       case 'google': return TranslationService.translateGoogle(text, target, cfg);
       case 'mymemory': return TranslationService.translateMyMemory(text, target, cfg);
       case 'lingva': return TranslationService.translateLingva(text, target, cfg);
@@ -280,8 +296,110 @@ export class TranslationService {
       case 'llm': return TranslationService.translateLlm(text, target, cfg);
       case 'custom': return TranslationService.translateCustom(text, target, cfg);
       case 'gtx':
-      default: return TranslationService.translateGtx(text, target);
+      default: return TranslationService.translateFreeWithFailover(text, target, 'gtx', cfg);
     }
+  }
+
+  // ── 免 Key 多路自动容灾 + 冷却熔断 ─────────────────────────────
+
+  private static isRouteCooledDown(route: string): boolean {
+    const until = TranslationService.routeCooldownUntil.get(route) ?? 0;
+    return until > Date.now();
+  }
+
+  private static markRouteSuccess(route: string): void {
+    TranslationService.routeCooldownUntil.delete(route);
+  }
+
+  private static markRouteFailure(route: string, detail: string): void {
+    const isRateLimit = detail.includes('429') || detail.includes('403')
+      || detail.toLowerCase().includes('quota') || detail.toLowerCase().includes('unusual traffic');
+    const ms = isRateLimit ? ROUTE_COOLDOWN_RATE_LIMIT_MS : ROUTE_COOLDOWN_TRANSIENT_MS;
+    TranslationService.routeCooldownUntil.set(route, Date.now() + ms);
+    logger.warn(`route cooldown set route=${route} ms=${ms} reason=${detail}`);
+  }
+
+  private static orderedFreeRoutes(primary: string, includeMyMemory: boolean): string[] {
+    const base: string[] = primary === 'edge'
+      ? (includeMyMemory ? ['edge', 'gtx', 'clients5', 'mymemory'] : ['edge', 'gtx', 'clients5'])
+      : (includeMyMemory ? ['gtx', 'clients5', 'edge', 'mymemory'] : ['gtx', 'clients5', 'edge']);
+    const healthy: string[] = [];
+    const cooled: string[] = [];
+    for (let i = 0; i < base.length; i++) {
+      if (TranslationService.isRouteCooledDown(base[i])) {
+        cooled.push(base[i]);
+      } else {
+        healthy.push(base[i]);
+      }
+    }
+    return healthy.concat(cooled);
+  }
+
+  private static async translateFreeWithFailover(
+    text: string,
+    target: string,
+    primary: string,
+    cfg: LlmTranslateConfig
+  ): Promise<string> {
+    const routes = TranslationService.orderedFreeRoutes(primary, true);
+    let lastError: Error | null = null;
+    for (let i = 0; i < routes.length; i++) {
+      const route = routes[i];
+      try {
+        let out: string;
+        if (route === 'edge') {
+          out = await TranslationService.translateEdge(text, target);
+        } else if (route === 'clients5') {
+          out = await TranslationService.translateGoogleClients5(text, target);
+        } else if (route === 'mymemory') {
+          out = await TranslationService.translateMyMemory(text, target, cfg);
+        } else {
+          out = await TranslationService.translateGtx(text, target);
+        }
+        TranslationService.markRouteSuccess(route);
+        if (route !== primary) {
+          logger.info(`translate failover succeeded primary=${primary} used=${route}`);
+        }
+        return out;
+      } catch (e) {
+        const detail = TranslationService.formatError(e);
+        lastError = new Error(detail);
+        TranslationService.markRouteFailure(route, detail);
+      }
+    }
+    throw lastError ?? new Error('all free translation routes failed');
+  }
+
+  private static async translateFreeBatchWithFailover(
+    texts: string[],
+    target: string,
+    primary: string
+  ): Promise<string[]> {
+    const routes = TranslationService.orderedFreeRoutes(primary, false);
+    let lastError: Error | null = null;
+    for (let i = 0; i < routes.length; i++) {
+      const route = routes[i];
+      try {
+        let out: string[];
+        if (route === 'edge') {
+          out = await TranslationService.translateEdgeBatch(texts, target);
+        } else if (route === 'clients5') {
+          out = await TranslationService.translateGoogleClients5Batch(texts, target);
+        } else {
+          out = await TranslationService.translateGtxBatch(texts, target);
+        }
+        TranslationService.markRouteSuccess(route);
+        if (route !== primary) {
+          logger.info(`translateBatch failover succeeded primary=${primary} used=${route}`);
+        }
+        return out;
+      } catch (e) {
+        const detail = TranslationService.formatError(e);
+        lastError = new Error(detail);
+        TranslationService.markRouteFailure(route, detail);
+      }
+    }
+    throw lastError ?? new Error('all free batch translation routes failed');
   }
 
   // ── Google gtx ────────────────────────────────────────────────
@@ -300,15 +418,34 @@ export class TranslationService {
   }
 
   private static async translateGtxSingle(text: string, target: string): Promise<string> {
-    // 使用 POST 表单提交 q，避免长文本拼入 GET URL 触发 400/414。
-    const url = GTEX_URL
-      + '?client=gtx&sl=auto&dt=t&tl=' + encodeURIComponent(target);
-    const body = 'q=' + encodeURIComponent(text);
-    const response = await TranslationService.request(url, http.RequestMethod.POST,
-      {
-        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
-        'User-Agent': 'YourPipe-Translation'
-      }, body, 15000);
+    const encoded = encodeURIComponent(text);
+    const baseQuery = `?client=gtx&sl=auto&dt=t&tl=${encodeURIComponent(target)}`;
+    let response: http.HttpResponse;
+    // 短文本走标准 GET（与浏览器扩展一致，风控触发率远低于 POST），长文本才走 POST。
+    if (encoded.length <= 1400) {
+      response = await TranslationService.request(
+        `${GTEX_URL}${baseQuery}&q=${encoded}`,
+        http.RequestMethod.GET,
+        {
+          'Accept': 'application/json, text/plain, */*',
+          'User-Agent': BROWSER_USER_AGENT
+        },
+        undefined,
+        15000
+      );
+    } else {
+      response = await TranslationService.request(
+        `${GTEX_URL}${baseQuery}`,
+        http.RequestMethod.POST,
+        {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+          'Accept': 'application/json, text/plain, */*',
+          'User-Agent': BROWSER_USER_AGENT
+        },
+        `q=${encoded}`,
+        15000
+      );
+    }
     TranslationService.ensureOk(response, 'gtx');
     const translated = TranslationService.parseGtxResponse(response.result);
     if (!translated) {
@@ -325,11 +462,213 @@ export class TranslationService {
     const response = await TranslationService.request(url, http.RequestMethod.POST,
       {
         'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
-        'User-Agent': 'YourPipe-Translation'
+        'Accept': 'application/json, text/plain, */*',
+        'User-Agent': BROWSER_USER_AGENT
       }, body, 20000);
     TranslationService.ensureOk(response, 'gtx');
     const segments = TranslationService.parseGtxSegments(response.result);
     return TranslationService.alignBatchSegments(segments, texts);
+  }
+
+  // ── Google clients5 (dict-chrome-ex，独立限流桶) ─────────────
+
+  private static async translateGoogleClients5(text: string, target: string): Promise<string> {
+    if (text.length > 3500) {
+      const chunks = TranslationService.chunkText(text, 3500);
+      const parts: string[] = [];
+      for (let i = 0; i < chunks.length; i++) {
+        parts.push(await TranslationService.translateGoogleClients5Single(chunks[i], target));
+      }
+      return parts.join('\n').trim();
+    }
+    return TranslationService.translateGoogleClients5Single(text, target);
+  }
+
+  private static async translateGoogleClients5Single(text: string, target: string): Promise<string> {
+    const encoded = encodeURIComponent(text);
+    const baseQuery = `?client=dict-chrome-ex&sl=auto&tl=${encodeURIComponent(target)}`;
+    let response: http.HttpResponse;
+    if (encoded.length <= 1400) {
+      response = await TranslationService.request(
+        `${GOOGLE_CLIENTS5_URL}${baseQuery}&q=${encoded}`,
+        http.RequestMethod.GET,
+        {
+          'Accept': 'application/json, text/plain, */*',
+          'User-Agent': BROWSER_USER_AGENT
+        },
+        undefined,
+        15000
+      );
+    } else {
+      response = await TranslationService.request(
+        `${GOOGLE_CLIENTS5_URL}${baseQuery}`,
+        http.RequestMethod.POST,
+        {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+          'Accept': 'application/json, text/plain, */*',
+          'User-Agent': BROWSER_USER_AGENT
+        },
+        `q=${encoded}`,
+        15000
+      );
+    }
+    TranslationService.ensureOk(response, 'clients5');
+    const translated = TranslationService.parseClients5Single(response.result);
+    if (!translated) {
+      throw new Error('empty clients5 translation');
+    }
+    return translated;
+  }
+
+  private static async translateGoogleClients5Batch(texts: string[], target: string): Promise<string[]> {
+    const block = texts.map((t: string, i: number) => `${i + 1}\t${t.replace(/\r?\n/g, ' ')}`).join('\n');
+    const translatedBlock = await TranslationService.translateGoogleClients5Single(block, target);
+    const lines = translatedBlock.split(/\r?\n/);
+    return TranslationService.alignBatchSegments(lines, texts);
+  }
+
+  private static parseClients5Single(body: string | Object | ArrayBuffer): string {
+    const parsed = JSON.parse(TranslationService.asText(body)) as Object;
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return '';
+    }
+    const first = (parsed as Array<Object>)[0];
+    if (typeof first === 'string') {
+      return first;
+    }
+    if (Array.isArray(first) && first.length > 0 && typeof (first as Array<Object>)[0] === 'string') {
+      return (first as Array<Object>)[0] as string;
+    }
+    return '';
+  }
+
+  // ── Microsoft Edge（内置免费接口，JWT 自动缓存续期） ──────────
+
+  private static async getEdgeAuthToken(forceRefresh: boolean = false): Promise<string> {
+    if (!forceRefresh && TranslationService.edgeToken.length > 0
+      && Date.now() < TranslationService.edgeTokenExpiresAtMs) {
+      return TranslationService.edgeToken;
+    }
+    if (!forceRefresh && TranslationService.edgeTokenInFlight) {
+      return TranslationService.edgeTokenInFlight;
+    }
+    const task = (async (): Promise<string> => {
+      const response = await TranslationService.request(
+        EDGE_AUTH_URL,
+        http.RequestMethod.GET,
+        {
+          'Accept': '*/*',
+          'User-Agent': EDGE_USER_AGENT
+        },
+        undefined,
+        12000
+      );
+      TranslationService.ensureOk(response, 'edge-auth');
+      const token = TranslationService.asText(response.result).trim();
+      if (token.length < 20) {
+        throw new Error('edge-auth returned empty token');
+      }
+      TranslationService.edgeToken = token;
+      TranslationService.edgeTokenExpiresAtMs = TranslationService.parseJwtExpiryMs(token);
+      return token;
+    })();
+    TranslationService.edgeTokenInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (TranslationService.edgeTokenInFlight === task) {
+        TranslationService.edgeTokenInFlight = null;
+      }
+    }
+  }
+
+  private static parseJwtExpiryMs(jwt: string): number {
+    const fallback = Date.now() + 8 * 60 * 1000;
+    try {
+      const parts = jwt.split('.');
+      if (parts.length < 2) {
+        return fallback;
+      }
+      let b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4 !== 0) {
+        b64 += '=';
+      }
+      const helper = new util.Base64Helper();
+      const bytes = helper.decodeSync(b64);
+      const jsonStr = new util.TextDecoder('utf-8').decodeWithStream(bytes);
+      const payload = JSON.parse(jsonStr) as Record<string, Object>;
+      const exp = payload['exp'];
+      if (typeof exp === 'number' && Number.isFinite(exp) && exp > 0) {
+        return Math.max(Date.now() + 30 * 1000, exp * 1000 - 60 * 1000);
+      }
+    } catch (_e) {
+      // Fallback to 8-minute cache window if JWT decode fails.
+    }
+    return fallback;
+  }
+
+  private static async translateEdge(text: string, target: string): Promise<string> {
+    if (text.length > 4000) {
+      const chunks = TranslationService.chunkText(text, 4000);
+      const parts: string[] = [];
+      for (let i = 0; i < chunks.length; i++) {
+        const res = await TranslationService.translateEdgeBatch([chunks[i]], target);
+        parts.push(res[0]);
+      }
+      return parts.join('\n').trim();
+    }
+    const out = await TranslationService.translateEdgeBatch([text], target);
+    return out[0];
+  }
+
+  private static async translateEdgeBatch(texts: string[], target: string): Promise<string[]> {
+    const url = `${EDGE_TRANSLATE_URL}?from=&to=${encodeURIComponent(TranslationService.toAzureCode(target))}`
+      + '&api-version=3.0&includeSentenceLength=true';
+    const body: AzureInput[] = texts.map((t: string): AzureInput => {
+      return { Text: t } as AzureInput;
+    });
+    const payload = JSON.stringify(body);
+    let token = await TranslationService.getEdgeAuthToken(false);
+    let response = await TranslationService.request(
+      url,
+      http.RequestMethod.POST,
+      {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${token}`,
+        'User-Agent': EDGE_USER_AGENT
+      },
+      payload,
+      20000
+    );
+    if (response.responseCode === 401 || response.responseCode === 403) {
+      TranslationService.edgeToken = '';
+      TranslationService.edgeTokenExpiresAtMs = 0;
+      token = await TranslationService.getEdgeAuthToken(true);
+      response = await TranslationService.request(
+        url,
+        http.RequestMethod.POST,
+        {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'User-Agent': EDGE_USER_AGENT
+        },
+        payload,
+        20000
+      );
+    }
+    TranslationService.ensureOk(response, 'edge');
+    const json = TranslationService.asJsonArray(response.result);
+    if (json.length !== texts.length) {
+      throw new Error('edge response mismatch');
+    }
+    return json.map((item: Object): string => {
+      const result = item as AzureResult;
+      const translated = result.translations?.[0]?.text;
+      if (!translated) {
+        throw new Error('empty edge translation');
+      }
+      return translated;
+    });
   }
 
   // ── Google Cloud Translation v2（API Key） ───────────────────
@@ -397,7 +736,7 @@ export class TranslationService {
     const langPair = `autodetect|${TranslationService.toMyMemoryCode(target)}`;
     const url = `${base}/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent(langPair)}`;
     const response = await TranslationService.request(url, http.RequestMethod.GET,
-      { 'User-Agent': 'YourPipe-Translation' }, undefined, 20000);
+      { 'User-Agent': BROWSER_USER_AGENT }, undefined, 20000);
     TranslationService.ensureOk(response, 'mymemory');
     const json = TranslationService.asJson(response.result) as MyMemoryResponse;
     if (json.responseStatus !== undefined && json.responseStatus !== 200) {
@@ -420,7 +759,7 @@ export class TranslationService {
     const url = `${base}/api/v1/auto/${encodeURIComponent(TranslationService.toLingvaCode(target))}`
       + `/${encodeURIComponent(text)}`;
     const response = await TranslationService.request(url, http.RequestMethod.GET,
-      { 'User-Agent': 'YourPipe-Translation' }, undefined, 20000);
+      { 'User-Agent': BROWSER_USER_AGENT }, undefined, 20000);
     TranslationService.ensureOk(response, 'lingva');
     const json = TranslationService.asJson(response.result) as Record<string, Object>;
     const translated = json['translation'] as string;
@@ -722,6 +1061,7 @@ export class TranslationService {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const options: http.HttpRequestOptions = {
         method,
+        expectDataType: http.HttpDataType.STRING,
         header,
         connectTimeout: 10000,
         readTimeout

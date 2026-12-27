@@ -12,7 +12,8 @@ class AnimationUtil {
       return null;
     }
     const appear = TransitionEffect.OPACITY
-      .combine(TransitionEffect.translate({ y: 12 }));
+      .combine(TransitionEffect.translate({ y: 12 }))
+      .animation({ curve: curves.springMotion(0.35, 0.85) });
     const disappear = TransitionEffect.OPACITY
       .combine(TransitionEffect.scale({ x: 0.92, y: 0.92 }));
     return TransitionEffect.asymmetric(appear, disappear);

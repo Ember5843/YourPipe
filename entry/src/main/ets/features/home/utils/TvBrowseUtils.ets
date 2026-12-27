@@ -1,5 +1,5 @@
 import { HomeFeedChip, HomeFeedSection, VideoBuildResult } from '../model/FeedResult';
-import { buildHomeKioskVideoItems } from './HomeFeedUtils';
+import { buildHomeKioskVideoItems, normalizeServerHomeChips } from './HomeFeedUtils';
 import { getContinuationToken } from './ContinuationUtils';
 import { getTextFromRuns } from './TextUtils';
 
@@ -443,45 +443,112 @@ function tokenFromContinuations(continuations: Array<Record<string, Object>> | u
   return null;
 }
 
-export function getTvBrowseChips(response: Record<string, Object>): Array<HomeFeedChip> {
-  const chips: Array<HomeFeedChip> = [];
-  const seen = new Set<string>();
-  const surface = getTvSurfaceContent(response);
-  if (surface) {
-    const sectionList = surface['sectionListRenderer'] as Record<string, Object>;
-    const contents = sectionList ? (sectionList['contents'] as Array<Record<string, Object>>) : undefined;
-    if (contents) {
-      contents.forEach((entry) => {
-        const shelf = entry['shelfRenderer'] as Record<string, Object>;
-        if (!shelf) return;
-        let title = getTextFromRuns(shelf['title']).trim();
-        if (!title) {
-          const headerRenderer = shelf['headerRenderer'] as Record<string, Object>;
-          const shelfHeader = headerRenderer ? (headerRenderer['shelfHeaderRenderer'] as Record<string, Object>) : undefined;
-          if (shelfHeader) {
-            title = getTextFromRuns(shelfHeader['title']).trim();
-            if (!title) {
-              const avatarLockup = shelfHeader['avatarLockup'] as Record<string, Object>;
-              const avatarRenderer = avatarLockup ? (avatarLockup['avatarLockupRenderer'] as Record<string, Object>) : undefined;
-              if (avatarRenderer) {
-                title = getTextFromRuns(avatarRenderer['title']).trim();
-              }
-            }
-          }
+function extractTvChipToken(chip: Record<string, Object>): string {
+  const endpoint = chip['navigationEndpoint'] as Record<string, Object>;
+  if (endpoint) {
+    const contCmd = endpoint['continuationCommand'] as Record<string, Object>;
+    if (contCmd && typeof contCmd['token'] === 'string' && (contCmd['token'] as string).length > 0) {
+      return contCmd['token'] as string;
+    }
+    const reloadData = endpoint['reloadContinuationData'] as Record<string, Object>;
+    if (reloadData && typeof reloadData['continuation'] === 'string' && (reloadData['continuation'] as string).length > 0) {
+      return reloadData['continuation'] as string;
+    }
+    const execCmd = endpoint['commandExecutorCommand'] as Record<string, Object>;
+    const cmds = execCmd ? (execCmd['commands'] as Array<Record<string, Object>>) : undefined;
+    if (cmds) {
+      for (let i = 0; i < cmds.length; i++) {
+        const inner = cmds[i]['continuationCommand'] as Record<string, Object>;
+        if (inner && typeof inner['token'] === 'string' && (inner['token'] as string).length > 0) {
+          return inner['token'] as string;
         }
-        if (title && title.length <= 18 && title.toLowerCase() !== 'shorts' && !seen.has(title)) {
-          seen.add(title);
-          chips.push({
-            label: title,
-            continuationToken: '',
-            isSelected: false,
-            searchQuery: title
-          });
-        }
-      });
+      }
     }
   }
-  return chips;
+  const content = chip['content'] as Record<string, Object>;
+  const horizontal = content ? (content['horizontalListRenderer'] as Record<string, Object>) : undefined;
+  const continuations = horizontal ? (horizontal['continuations'] as Array<Record<string, Object>>) : undefined;
+  const fromContent = tokenFromContinuations(continuations);
+  return fromContent ?? '';
+}
+
+function collectTvChipCloud(
+  chipCloud: Record<string, Object> | undefined,
+  out: Array<HomeFeedChip>,
+  seen: Set<string>
+): void {
+  if (!chipCloud) {
+    return;
+  }
+  const entries = chipCloud['chips'] as Array<Record<string, Object>>;
+  if (!entries || entries.length === 0) {
+    return;
+  }
+  entries.forEach((entry: Record<string, Object>) => {
+    const chip = entry['chipCloudChipRenderer'] as Record<string, Object>;
+    if (!chip) {
+      return;
+    }
+    const label = getTextFromRuns(chip['text']).trim();
+    if (!label || seen.has(label)) {
+      return;
+    }
+    const token = extractTvChipToken(chip);
+    const isSelected = chip['isSelected'] === true;
+    seen.add(label);
+    out.push({
+      id: '',
+      label,
+      continuationToken: token,
+      isSelected,
+      isAllChip: false
+    });
+  });
+}
+
+/**
+ * Extract ONLY real chipCloudRenderer.chips[*].chipCloudChipRenderer entries with
+ * valid continuation tokens (no shelfRenderer title scraping).
+ */
+export function getTvBrowseChips(response: Record<string, Object>): Array<HomeFeedChip> {
+  const rawChips: Array<HomeFeedChip> = [];
+  const seen = new Set<string>();
+
+  const rootHeader = response['header'] as Record<string, Object>;
+  if (rootHeader) {
+    collectTvChipCloud(rootHeader['chipCloudRenderer'] as Record<string, Object>, rawChips, seen);
+  }
+
+  const surface = getTvSurfaceContent(response);
+  if (surface) {
+    const surfaceHeader = surface['header'] as Record<string, Object>;
+    if (surfaceHeader) {
+      collectTvChipCloud(surfaceHeader['chipCloudRenderer'] as Record<string, Object>, rawChips, seen);
+    }
+    const sectionList = surface['sectionListRenderer'] as Record<string, Object>;
+    if (sectionList) {
+      const slHeader = sectionList['header'] as Record<string, Object>;
+      if (slHeader) {
+        collectTvChipCloud(slHeader['chipCloudRenderer'] as Record<string, Object>, rawChips, seen);
+      }
+      const slSubMenu = sectionList['subMenu'] as Record<string, Object>;
+      if (slSubMenu) {
+        collectTvChipCloud(slSubMenu['chipCloudRenderer'] as Record<string, Object>, rawChips, seen);
+      }
+      const contents = sectionList['contents'] as Array<Record<string, Object>>;
+      if (contents) {
+        contents.forEach((entry: Record<string, Object>) => {
+          const shelf = entry['shelfRenderer'] as Record<string, Object>;
+          const headerRenderer = shelf ? (shelf['headerRenderer'] as Record<string, Object>) : undefined;
+          if (headerRenderer) {
+            collectTvChipCloud(headerRenderer['chipCloudRenderer'] as Record<string, Object>, rawChips, seen);
+          }
+        });
+      }
+    }
+  }
+
+  return normalizeServerHomeChips(rawChips);
 }
 
 export function getTvBrowseSections(response: Record<string, Object>, startId: number): Array<HomeFeedSection> {

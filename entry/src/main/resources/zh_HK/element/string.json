@@ -609,6 +609,14 @@
             "value": "播放出錯，請重試"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "播放連結已過期，請重試"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "代理認證失敗，請檢查代理設定"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "暫無評論"
         },
@@ -1077,6 +1085,10 @@
             "value": "翻譯引擎"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge（免費）"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google 免費翻譯"
         },
@@ -1230,7 +1242,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "HLS 串流將以原始分段格式下載並合併成完整檔案"
+            "value": "HLS 分片直存"
         },
         {
             "name": "yt_video_count_format",
@@ -1401,10 +1413,6 @@
             "value": "登入須知"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. 這是一個第三方 YouTube 用戶端，登入能取得您 YouTube 的資料，但不具備進行刪改、留言等帳號的主動能力。\n\n2. 登入狀態下，可以使用登入狀態播放，能夠存取年齡限制內容與避免 IP 風控，但會有額外時間開銷。\n\n3. 您可以自由開關對 YouTube 資料的存取邊界，建議根據體驗決定是否開啟登入狀態播放。"
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "繼續登入"
         },
@@ -1422,7 +1430,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "支援 Cookie header（SID=...; SAPISID=...）及 EditThisCookie / Cookie-Editor 匯出的 JSON。必須包含 SID 與 SAPISID 或 __Secure-3PAPISID。"
+            "value": "需包含 SID 與 SAPISID / __Secure-3PAPISID。"
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2202,15 +2210,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "推薦：影片和音訊已合併，無需額外處理"
+            "value": "影音直出"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "影片和音訊分別下載後自動合併"
+            "value": "影音分離下載並合併"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "透過 SABR/UMP 工作階段按分片擷取音影片後自動合併（與播放同源）"
+            "value": "SABR 分片擷取並合併"
         },
         {
             "name": "yt_download_estimated_size",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "Feed、訂閱、歷史、搜尋"
+            "value": "同步推薦、訂閱與紀錄"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "播放介面與串流網址驗證"
+            "value": "減少驗證，支援年齡限制影片"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "開源的 YouTube 第三方客戶端：本機 MPV 播放、無廣告，資料只儲存在你自己的裝置上。"
+            "value": "本地 MPV 播放、無廣告，清晰度與快取自由定製。"
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "登入 YouTube 帳號"
+            "value": "帳號與私隱"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "在「設定 → 資料與帳號」中透過網頁或掃碼登入。登入後可以查看你的訂閱和播放清單等帳號內容；不登入也可以以訪客身份正常使用。"
+            "value": "可訪客瀏覽，亦可登入同步訂閱與紀錄，資料僅存本機。"
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "在「設定 → 播放」中可以設定預設清晰度、流動網絡清晰度和緩存時長，按需節省流量或提升畫質。"
+            "value": "在「設定 → 播放」中可調整預設清晰度與快取時長，按需平衡畫質與流暢度。"
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "下載與本地"
+            "value": "代理與離線"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "支援把影片下載到本機離線觀看，下載內容在「本地」頁管理。「清除應用全部資料」不會刪除你已下載的檔案。"
+            "value": "支援 HTTP/SOCKS5 代理與離線下載；「清除全部資料」會同時刪除已下載及匯入的檔案。"
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "暫停時在畫面中央顯示大播放按鈕。關閉後畫面中央保持乾淨，只用點擊畫面或底部按鈕控制。"
+            "value": "暫停時居中顯示播放鍵"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "調整藍牙耳機或喇叭的音畫同步（-1000 至 +1000ms）"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "暫無白名單頻道，可在播放頁選單中為目前頻道開啟免跳過"
+            "value": "暫無白名單頻道"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "微調字幕與音訊同步（-5s 至 +5s）"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "喺進度條上方顯示影片重播熱力圖，並喺快進後提示一鍵跳至下一個熱門高能片段。"
+            "value": "進度條熱力圖與熱門跳轉"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "YouTube 強制我們等待 %d 秒後才能繼續播放"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "正在重新驗證播放憑證…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. 這是一個第三方 YouTube 用戶端，登入能取得您 YouTube 的資料，但不具備進行刪改、留言等帳號的主動能力。\n\n2. 登入狀態下，可以使用登入狀態播放，能夠存取年齡限制內容與避免 IP 風控，但會有額外時間開銷。\n\n3. 您可以自由開關對 YouTube 資料的存取邊界，建議根據體驗決定是否開啟登入狀態播放。"
+            "value": "登入僅用於讀取訂閱、紀錄與播放驗證，不支援留言或修改帳號；憑證僅存本機，隨時可關閉或登出。"
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "無損封裝進單一影片檔案，播放器開啟即可顯示；暫不支援硬編碼燒錄進畫面，單獨匯出請在上方選「僅下載字幕」。"
+            "value": "內封至影片檔案"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "將隨影片額外儲存一個 .srt 字幕檔案。"
+            "value": "另存為 .srt 字幕檔案"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "僅下載並儲存標準 .srt 字幕檔案，不下載影音串流。"
+            "value": "僅儲存 .srt 字幕"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "匯出"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "SABR 播放與跳轉穩定性修復：解決登入及未登入播放拖動進度條或起播階段誤觸發 2 秒退避限制與時間軸錯位問題，按鑑權上下文隔離 SABR/PoToken 狀態，修復部分影片載入失敗"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "播放器生命週期與畫中畫加固：統一關閉、切集、小窗返回與重建時的會話清理及 Surface 歸屬校驗，修復切換影片或從畫中畫重開同一影片時可能出現的原生層崩潰、黑屏或無法播放問題"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "API 26 視覺升級與介面打磨：新增沉浸光感材質開關、靜態封面氛圍漏光、自訂調色盤主題色與設定頁主題色圖示聯動、彈性自適應選單彈出方向，以及搜尋列視覺/底部安全區與列表填充動效優化"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "首頁動態分類標籤：登入狀態下首頁頂部分類條拉取帳號真實推薦分類（未登入自動隱藏），點擊切換後自動回到頂部並觸發平滑進場動效"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "僅音訊懸浮迷你欄與播放效能優化：手機/平板/2in1 僅音訊模式返回後支援收至底部懸浮迷你欄繼續收聽（與畫中畫嚴格互斥）；移除播放態即時模糊降低 GPU 功耗，切斷隱藏控制項態 10Hz 根節點重繪並獨立統計浮層"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "系統播控封面穩定顯示：修復時長刷新競態清空封面、高清縮圖 404 無回退及大圖超出 AVSession IPC 限制導致的系統播控偶發無封面問題"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "翻譯多路容災與字幕限流自動降級：新增 Microsoft Edge 免費翻譯引擎並支援免 Key 多路自動回退與 429 冷卻；優化字幕請求降頻並錯峰拉取雙語副字幕，tlang 自動翻譯觸發 429 時自動冷卻並無感降級為客戶端翻譯原生字幕，修復切換翻譯目標語言後的懸空選中項"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "TV 登入與 18+ 年齡限制修復：對齊 SmartTube 認證流程，動態抓取 YouTube TV 客戶端憑證與 visitorData，支援品牌帳號 pageId、US 預設地區回落及純 TV OAuth 播放路由"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "翻譯與播放器細節改進：翻譯失敗時顯示具體錯誤原因，持續降低 MPV 事件與著色器額外開銷，並優化說明氣泡文字排版"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "返回全部"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "暢快播放"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "視覺效果"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "沉浸光感"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "封面氛圍漏光"
         }
     ]
 }

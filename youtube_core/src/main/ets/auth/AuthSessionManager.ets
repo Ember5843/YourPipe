@@ -9,7 +9,8 @@ import { splitSetCookieHeader } from '../network/CookieJar';
 import { isAccountCookieName } from './AuthCookieNames';
 import { buildWebRailHeaders } from './WebRailHeaders';
 import { WebClientVersionResolver } from '../common/WebClientVersionResolver';
-import { isAuthRejectionResponse } from './AuthExpiredError';
+import { AuthContextStaleError, isAuthRejectionResponse } from './AuthExpiredError';
+import { PlaybackAuthSnapshot } from './PlaybackAuthSnapshot';
 
 const logger = YTCoreLogger.getInstance('AuthSessionManager');
 
@@ -703,6 +704,50 @@ export class AuthSessionManager {
       await this.refreshAccessTokenShared();
     }
     return this.accessToken ? `Bearer ${this.accessToken}` : undefined;
+  }
+
+  /**
+   * TV Bearer for a request captured at `revision`. Token refresh is allowed
+   * only while the explicit account revision is unchanged; if the account was
+   * replaced while the refresh was in flight, the request must fail fast rather
+   * than attach the new account's token to the old operation.
+   */
+  async getTvAuthorizationHeaderForRevision(revision: number): Promise<string | undefined> {
+    if (!this.authEnabled) {
+      return undefined;
+    }
+    if (revision !== this.credentialRevision) {
+      throw new AuthContextStaleError('TV credential revision changed', '');
+    }
+    if (!this.refreshToken) {
+      return undefined;
+    }
+    if (!this.accessToken || Date.now() + AuthSessionManager.REFRESH_MARGIN_MS >= this.accessTokenExpiresAt) {
+      await this.refreshAccessTokenShared();
+    }
+    if (revision !== this.credentialRevision) {
+      throw new AuthContextStaleError('TV credential revision changed during refresh', '');
+    }
+    return this.accessToken ? `Bearer ${this.accessToken}` : undefined;
+  }
+
+  /** Build an immutable playback credential snapshot (no live-state reads later). */
+  capturePlaybackAuthSnapshot(
+    contextKey: string,
+    client: string,
+    playbackAuth: boolean,
+    rail: 'none' | 'web' | 'tv',
+    hasWebAuth: boolean,
+    hasTvAuth: boolean
+  ): PlaybackAuthSnapshot {
+    const webCookie = hasWebAuth ? (this.getCookieStringForPlayback() || '') : '';
+    const webSapiSid = hasWebAuth && this.cookieCredential ? this.cookieCredential.sapiSid : '';
+    const tvPageId = hasTvAuth ? (this.getTvPageIdHeader() || '') : '';
+    const tvVisitorData = hasTvAuth ? (this.getTvVisitorData() || '') : '';
+    return new PlaybackAuthSnapshot(
+      contextKey, client, this.credentialRevision, playbackAuth, rail,
+      hasWebAuth, hasTvAuth, webCookie, webSapiSid, tvPageId, tvVisitorData
+    );
   }
 
   /** SmartTube X-Goog-Pageid header for TV OAuth Brand Accounts (restricted videos). */

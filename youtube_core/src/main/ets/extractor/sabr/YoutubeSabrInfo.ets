@@ -46,6 +46,19 @@ export class YoutubeSabrInfo {
   /** SABR clientInfo locale (PipePipe uses the app localization, not a fixed en-US). */
   hl: string = 'en-US';
   gl: string = 'US';
+  /**
+   * PoToken the /player request of this bootstrap carried (PipePipe
+   * `YoutubeSabrInfo.poToken` / `playerResponsePoToken`). The UMP session sends
+   * it from its very first POST — an unattested session is refused by the
+   * server at the protection boundary (status 3 + backoff, forever).
+   */
+  poToken?: Uint8Array;
+  /**
+   * SabrAuthContext isolation key this bootstrap was extracted under. Identity
+   * pin, PoToken caches and minter are all scoped to it; a session must never
+   * mint against another credential state.
+   */
+  authContextKey: string = '';
 
   constructor(
     profile: SabrClientProfileKey,

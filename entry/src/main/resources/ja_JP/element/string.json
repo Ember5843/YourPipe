@@ -653,6 +653,14 @@
             "value": "再生エラーが発生しました。もう一度お試しください"
         },
         {
+            "name": "yt_error_link_expired",
+            "value": "再生リンクの有効期限が切れました。再試行してください"
+        },
+        {
+            "name": "yt_error_proxy_auth_required",
+            "value": "プロキシ認証に失敗しました。プロキシ設定を確認してください"
+        },
+        {
             "name": "yt_empty_no_comments",
             "value": "コメントはありません"
         },
@@ -1258,15 +1266,15 @@
         },
         {
             "name": "yt_download_progressive_hint",
-            "value": "推奨：映像と音声が統合済みで追加処理は不要"
+            "value": "映像・音声結合済み"
         },
         {
             "name": "yt_download_dash_hint",
-            "value": "映像と音声を別々にダウンロードして自動で結合"
+            "value": "映像と音声を個別取得して結合"
         },
         {
             "name": "yt_download_sabr_hint",
-            "value": "SABR/UMP セッションでセグメント単位に映像・音声を取得し自動結合（再生と同じ経路）"
+            "value": "SABR セグメントを取得して結合"
         },
         {
             "name": "yt_download_estimated_size",
@@ -1457,6 +1465,10 @@
             "value": "翻訳エンジン"
         },
         {
+      "name": "yt_translation_engine_edge",
+      "value": "Microsoft Edge（無料）"
+    },
+    {
             "name": "yt_ai_translate_engine_gtx",
             "value": "Google 翻訳（無料）"
         },
@@ -1610,7 +1622,7 @@
         },
         {
             "name": "yt_download_hls_hint",
-            "value": "HLS ストリームは元のセグメント形式でダウンロードされ、1 つのファイルに結合されます"
+            "value": "HLS セグメント結合保存"
         },
         {
             "name": "yt_video_count_format",
@@ -1781,10 +1793,6 @@
             "value": "ログインについて"
         },
         {
-            "name": "yt_auth_notice_message",
-            "value": "1. 本アプリはサードパーティ製の YouTube クライアントです。ログインすると YouTube データを取得できますが、編集・削除やコメント投稿などの操作機能はありません。\n\n2. ログイン状態での再生を利用すると、年齢制限コンテンツの視聴や IP 制限の回避が可能になりますが、再生開始に余分な時間がかかります。\n\n3. YouTube データへのアクセス範囲は自由に切り替えられます。体験に応じてログイン再生を有効にするかお選びください。"
-        },
-        {
             "name": "yt_auth_continue_sign_in",
             "value": "ログインを続行"
         },
@@ -1802,7 +1810,7 @@
         },
         {
             "name": "yt_cookie_import_help",
-            "value": "header 形式（SID=...; SAPISID=...）または EditThisCookie / Cookie-Editor でエクスポートした JSON に対応。SID と SAPISID / __Secure-3PAPISID が必要です。"
+            "value": "SID と SAPISID / __Secure-3PAPISID が必要です。"
         },
         {
             "name": "yt_cookie_import_placeholder",
@@ -2834,7 +2842,7 @@
         },
         {
             "name": "yt_option_auth_use_for_user_data_subtitle",
-            "value": "フィード、登録、履歴、検索"
+            "value": "おすすめ・登録チャンネル・履歴を同期"
         },
         {
             "name": "yt_option_auth_use_for_playback",
@@ -3074,7 +3082,7 @@
         },
         {
             "name": "yt_option_auth_use_for_playback_subtitle",
-            "value": "再生 API とストリーム URL の認証"
+            "value": "認証を減らし年齢制限動画に対応"
         },
         {
             "name": "yt_player_more_tools",
@@ -3262,15 +3270,15 @@
         },
         {
             "name": "yt_guide_p1_desc",
-            "value": "オープンソースのサードパーティ YouTube クライアント：ローカル MPV 再生、広告なし。データはあなたのデバイスにのみ保存されます。"
+            "value": "広告なしのローカル MPV 再生。画質とキャッシュを自由に設定できます。"
         },
         {
             "name": "yt_guide_p2_title",
-            "value": "YouTube アカウントにログイン"
+            "value": "アカウントとプライバシー"
         },
         {
             "name": "yt_guide_p2_desc",
-            "value": "「設定 → データとアカウント」からウェブまたは QR コードでログインできます。ログインすると登録チャンネルや再生リストなどのアカウントコンテンツを表示できます。ログインしなくてもゲストとして正常に利用できます。"
+            "value": "ゲスト利用も登録チャンネル同期も可能。データは端末内にのみ保存されます。"
         },
         {
             "name": "yt_guide_p3_title",
@@ -3302,15 +3310,15 @@
         },
         {
             "name": "yt_guide_p5_desc",
-            "value": "「設定 → 再生」でデフォルト画質・モバイルネットワーク画質・キャッシュ時間を設定でき、必要に応じてデータ通信量の節約や画質向上ができます。"
+            "value": "「設定 → 再生」でデフォルト画質とキャッシュ時間を調整できます。"
         },
         {
             "name": "yt_guide_p6_title",
-            "value": "ダウンロードとローカル"
+            "value": "プロキシとオフライン"
         },
         {
             "name": "yt_guide_p6_desc",
-            "value": "動画をローカルにダウンロードしてオフラインで視聴できます。ダウンロードしたコンテンツは「ローカル」ページで管理します。「全データを消去」してもダウンロード済みファイルは削除されません。"
+            "value": "HTTP/SOCKS5 プロキシとオフライン保存に対応。「全データを消去」ではダウンロード済み・インポート済みファイルも削除されます。"
         },
         {
             "name": "yt_option_subtitle_style_subtitle",
@@ -3586,7 +3594,7 @@
         },
         {
             "name": "yt_playback_center_play_button_subtitle",
-            "value": "一時停止中に画面中央へ大きな再生ボタンを表示します。オフにすると画面中央はそのまま、画面のタップか下部バーで操作します。"
+            "value": "一時停止時に中央再生ボタンを表示"
         },
         {
             "name": "yt_shorts_open",
@@ -4314,7 +4322,7 @@
         },
         {
             "name": "yt_playback_audio_delay_subtitle",
-            "value": "Bluetooth などの音ズレを調整（-1000 ～ +1000ms）"
+            "value": "-1000 ~ +1000ms"
         },
         {
             "name": "yt_playback_audio_delay_reset",
@@ -4346,7 +4354,7 @@
         },
         {
             "name": "yt_exp_sb_whitelist_empty",
-            "value": "ホワイトリストは空です。再生メニューから追加できます。"
+            "value": "ホワイトリストのチャンネルはありません"
         },
         {
             "name": "yt_exp_sb_whitelist_channel",
@@ -4430,7 +4438,7 @@
         },
         {
             "name": "yt_setting_subtitle_offset_subtitle",
-            "value": "字幕と音声のタイミングを微調整（-5s 〜 +5s）"
+            "value": "-5s ~ +5s"
         },
         {
             "name": "yt_setting_subtitle_offset_reset",
@@ -4498,7 +4506,7 @@
         },
         {
             "name": "yt_exp_hm_desc",
-            "value": "シークバー上にリプレイ回数の多い部分のヒートマップを表示し、早送り後に次のピークへのスキップを提案します。"
+            "value": "シークバーのヒートマップとピーク移動"
         },
         {
             "name": "yt_exp_hm_show_graph",
@@ -4563,6 +4571,10 @@
         {
             "name": "yt_sabr_backoff_countdown",
             "value": "再生を続行するまで YouTube により %d 秒待機させられています"
+        },
+        {
+            "name": "yt_sabr_attestation_retry",
+            "value": "再生トークンを再検証しています…"
         },
         {
             "name": "yt_sabr_backoff_non_premium_hint",
@@ -4630,7 +4642,7 @@
         },
         {
             "name": "yt_auth_boundary_message",
-            "value": "1. 本アプリはサードパーティ製の YouTube クライアントです。ログインすると YouTube データを取得できますが、編集・削除やコメント投稿などの操作機能はありません。\n\n2. ログイン状態での再生を利用すると、年齢制限コンテンツの視聴や IP 制限の回避が可能になりますが、再生開始に余分な時間がかかります。\n\n3. YouTube データへのアクセス範囲は自由に切り替えられます。体験に応じてログイン再生を有効にするかお選びください。"
+            "value": "ログインは登録チャンネル・履歴の取得と再生認証のみに使用し、投稿や変更は行いません。認証情報は端末内にのみ保存されます。"
         },
         {
             "name": "yt_download_mode_subtitle_only",
@@ -4654,15 +4666,15 @@
         },
         {
             "name": "yt_download_subtitle_embed_hint",
-            "value": "再エンコードなしで単一の .mkv 動画ファイルに字幕を格納します。焼き込み（ハードサブ）には非対応のため、.srt 単体保存は上のモードで「字幕のみ」を選択してください。"
+            "value": "動画ファイルに埋め込み"
         },
         {
             "name": "yt_download_subtitle_sidecar_hint",
-            "value": "動画と一緒に .srt 字幕ファイルを保存します。"
+            "value": "別の .srt ファイルとして保存"
         },
         {
             "name": "yt_download_subtitle_only_hint",
-            "value": "映像・音声を取得せず、標準 .srt 字幕ファイルのみを保存します。"
+            "value": ".srt 字幕のみ保存"
         },
         {
             "name": "yt_download_subtitle_auto",
@@ -4676,7 +4688,35 @@
             "name": "yt_download_export_action",
             "value": "書き出し"
         },
-        {
+        {
+      "name": "yt_changelog_0_7_3_1",
+      "value": "SABR 再生・シーク安定性の修正：未ログインおよびログイン時のシーク・起動で発生する 2 秒待機誤発動とタイムラインずれを解消し、認証コンテキスト別に SABR/PoToken を分離して一部動画の読み込み失敗を修正"
+    },
+    {
+      "name": "yt_changelog_0_7_3_2",
+      "value": "プレイヤーライフサイクル・PiP・ネイティブクラッシュ対策：終了・動画切替・PiP 復帰時のセッション破棄と Surface 所有権検証を統一し、動画切替や PiP から同一動画を再オープンする際のクラッシュ・黒画面・再生不能を修正"
+    },
+    {
+      "name": "yt_changelog_0_7_3_3",
+      "value": "API 26 ビジュアル強化と UI 改善：イマーシブマテリアル切替、静止カバー環境光、カスタム HSV カラーパレットと設定アイコンのテーマ連動、レイアウト適応型メニュー展開方向、検索バー・セーフエリア・リスト再読み込みアニメーションを最適化"
+    },
+    {
+      "name": "yt_changelog_0_7_3_4",
+      "value": "ホーム動的カテゴリチップ：ログイン時はアカウント固有のおすすめカテゴリを取得表示（未ログイン時は非表示）し、切替時に先頭へスムーズにスクロール"
+    },
+    {
+      "name": "yt_changelog_0_7_3_5",
+      "value": "音声のみミニバーと再生省電力・性能最適化：スマホ/タブレット/2in1 で音声のみ再生から戻ると HdsTabs ミニバーで継続再生（PiP と厳密排他）；再生中リアルタイムぼかしを撤去し、非表示時の 10Hz ルート再描画を停止・統計 HUD を分離"
+    },
+    {
+      "name": "yt_changelog_0_7_3_6",
+      "value": "システムメディアコントロールのカバー表示安定化：再生時間更新の競合によるカバー消失、404 サムネイルのフォールバック不足、大きすぎる PixelMap による IPC 制限超過を修正"
+    },
+    {
+      "name": "yt_changelog_0_7_3_7",
+      "value": "翻訳マルチ経路フェイルオーバーと字幕 429 自動フォールバック：無料の Microsoft Edge 翻訳を追加し多経路自動切替と 429 クールダウンに対応；字幕リクエスト頻度を抑え、tlang 429 時は自動でネイティブ字幕をクライアント翻訳へ切替、言語変更後の無効な選択残留を修正"
+    },
+    {
             "name": "yt_changelog_0_7_2_1",
             "value": "TV ログインと年齢制限 (18+) の修正：SmartTube 認証方式に合わせ、YouTube TV クライアント認証情報と visitorData の動的取得、ブランドアカウント pageId、US 既定地域フォールバック、TV OAuth 再生ルーティングを実装"
         },
@@ -4691,6 +4731,26 @@
         {
             "name": "yt_changelog_0_7_2_4",
             "value": "翻訳とプレーヤーの最適化：翻訳失敗時の詳細エラー表示を追加し、MPV イベントとシェーダー処理負荷をさらに軽減"
+        },
+        {
+            "name": "yt_home_chip_back_to_all",
+            "value": "すべてに戻る"
+        },
+        {
+            "name": "yt_guide_c1_title",
+            "value": "快適な再生"
+        },
+        {
+            "name": "yt_appearance_visual_effects",
+            "value": "視覚効果"
+        },
+        {
+            "name": "yt_appearance_immersive_material",
+            "value": "イマーシブ質感"
+        },
+        {
+            "name": "yt_appearance_cover_ambient_glow",
+            "value": "カバーアンビエント光"
         }
     ]
 }

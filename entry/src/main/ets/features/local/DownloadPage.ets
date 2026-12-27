@@ -16,6 +16,7 @@ import { PlayQueueSourceHint } from '../player/PlayQueueManager';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { customVibrator } from '../../common/VibratorUtil';
 import { VideoItemContextMenu, VideoMenuExtraItem } from '../../common/components/VideoItemContextMenu';
+import { CardMenuRect, MenuPlacementUtil } from '../../common/utils/MenuPlacementUtil';
 import {
   MEDIA_CARD_RADIUS,
   MEDIA_CARD_SHADOW_OFFSET_Y,
@@ -228,17 +229,16 @@ export struct DownloadPage {
   @Builder
   ImportFooter() {
     Row() {
-      Text($r('app.string.yt_local_files_hint'))
-        .fontSize(12)
-        .fontColor($r('app.color.yourtube_text_hint'))
-        .layoutWeight(1)
       Button(this.importing ? $r('app.string.yt_local_importing') : $r('app.string.yt_local_import'))
-        .fontSize(13)
-        .height(34)
-        .padding({ left: 14, right: 14 })
-        .backgroundColor(this.themePrimary)
-        .fontColor($r('app.color.yourtube_text_inverse'))
+        .fontSize($r('sys.float.Body_M'))
+        .fontWeight(FontWeight.Medium)
+        .height(40)
+        .width('100%')
+        .backgroundColor($r('sys.color.comp_background_tertiary'))
+        .fontColor($r('sys.color.font_primary'))
+        .borderRadius(20)
         .enabled(!this.importing)
+        .hoverEffect(HoverEffect.Highlight)
         .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
         .onClick(() => { this.importFiles(); })
     }
@@ -252,23 +252,26 @@ export struct DownloadPage {
       Column() {
         SymbolGlyph($r('sys.symbol.download_fill'))
           .fontSize(48)
-          .fontColor([$r('app.color.yourtube_text_hint')])
+          .fontColor([$r('sys.color.icon_tertiary')])
           .margin({ bottom: 12 })
         Text($r('app.string.yt_local_empty_media'))
-          .fontSize(14)
-          .fontColor($r('app.color.yourtube_text_secondary'))
+          .fontSize($r('sys.float.Body_M'))
+          .fontColor($r('sys.color.font_secondary'))
         Text($r('app.string.yt_local_empty_media_hint'))
-          .fontSize(12)
-          .fontColor($r('app.color.yourtube_text_hint'))
+          .fontSize($r('sys.float.Body_S'))
+          .fontColor($r('sys.color.font_tertiary'))
           .margin({ top: 4 })
         Button(this.importing ? $r('app.string.yt_local_importing') : $r('app.string.yt_local_import'))
-          .fontSize(13)
-          .height(34)
-          .padding({ left: 16, right: 16 })
-          .backgroundColor(this.themePrimary)
-          .fontColor($r('app.color.yourtube_text_inverse'))
+          .fontSize($r('sys.float.Body_M'))
+          .fontWeight(FontWeight.Medium)
+          .height(38)
+          .padding({ left: 20, right: 20 })
+          .backgroundColor($r('sys.color.comp_background_tertiary'))
+          .fontColor($r('sys.color.font_primary'))
+          .borderRadius(19)
           .enabled(!this.importing)
           .margin({ top: 16 })
+          .hoverEffect(HoverEffect.Highlight)
           .clickEffect(customAnimationUtil.isClickEffect(this.uiConfig))
           .onClick(() => { this.importFiles(); })
       }
@@ -328,6 +331,7 @@ struct DownloadTaskRow {
   private downloadManager: DownloadManager = DownloadManager.getInstance();
   @State exporting: boolean = false;
   @State isShowContextMenu: boolean = false;
+  private cardRect: CardMenuRect = { leftVp: 0, widthVp: 0 };
   @State retrying: boolean = false;
   @State resuming: boolean = false;
 
@@ -487,19 +491,22 @@ struct DownloadTaskRow {
         this.playTask();
       }
     })
-    .bindContextMenu(this.isShowContextMenu, this.taskMenuBuilder, {
-      preview: MenuPreviewMode.IMAGE,
-      previewAnimationOptions: { scale: [1.0, 1.1] },
-      placement: Placement.BottomRight,
-      aboutToAppear: () => {
-        if (this.uiConfig.isVibrate) {
-          customVibrator.vibratorTriggerOfHapticClockTimer();
-        }
-      },
-      aboutToDisappear: () => {
-        this.isShowContextMenu = false;
-      }
+    .onAreaChange((_oldVal: Area, newVal: Area) => {
+      MenuPlacementUtil.captureAreaRect(newVal, this.cardRect);
     })
+    .bindContextMenu(this.isShowContextMenu, this.taskMenuBuilder,
+      MenuPlacementUtil.buildAdaptiveContextMenuOptions({
+        preview: MenuPreviewMode.IMAGE,
+        previewAnimationOptions: { scale: [1.0, 1.1] },
+        aboutToAppear: () => {
+          if (this.uiConfig.isVibrate) {
+            customVibrator.vibratorTriggerOfHapticClockTimer();
+          }
+        },
+        aboutToDisappear: () => {
+          this.isShowContextMenu = false;
+        }
+      }, this.cardRect, this.getUIContext(), false, false))
     .gesture(LongPressGesture()
       .onAction(() => {
         this.isShowContextMenu = true;

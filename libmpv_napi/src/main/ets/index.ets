@@ -15,6 +15,7 @@ export {
   unregisterStream,
   updateStreamProxy,
   abortAllStreams,
+  resetStreamErrors,
   getStreamMetrics,
 } from './global';
 export {
