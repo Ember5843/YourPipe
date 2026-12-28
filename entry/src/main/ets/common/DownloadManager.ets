@@ -1315,8 +1315,9 @@ export class DownloadManager {
       const safeTitle = this.sanitizeFilename(task.title || task.videoId);
       const outputExt = playlist.isFmp4 ? 'm4s' : 'ts';
       const outputPath = `${task.taskDir}/${safeTitle}.${outputExt}`;
-      const outputFile = fs.openSync(outputPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+      const outputFile: fs.File = await fs.open(outputPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
       openedFile = outputFile;
+      if (task._cancelled) return;
 
       let totalDownloaded = 0;
       const writeParts: string[] = [];
@@ -1340,8 +1341,12 @@ export class DownloadManager {
         if (this.looksLikeHlsPlaylist(segData)) {
           throw new Error('HLS part is still a playlist text; media playlist resolution failed');
         }
-        totalDownloaded += segData.byteLength;
-        fs.writeSync(outputFile.fd, segData);
+        const written: number = await fs.write(outputFile.fd, segData);
+        if (task._cancelled) return;
+        if (written !== segData.byteLength) {
+          throw new Error(`Incomplete HLS part ${i + 1}/${writeParts.length}: wrote ${written}/${segData.byteLength} bytes`);
+        }
+        totalDownloaded += written;
         const pct = Math.round(((i + 1) / writeParts.length) * 100);
         task.videoProgress = pct;
         task.progress = pct;
@@ -1350,8 +1355,9 @@ export class DownloadManager {
         logger.debug(`Task ${task.id} HLS: part ${i + 1}/${writeParts.length} done bytes=${segData.byteLength}`);
       }
 
-      fs.closeSync(outputFile);
       openedFile = undefined;
+      await fs.close(outputFile);
+      if (task._cancelled) return;
 
       // fMP4 concat without container rebuild is not a proper MP4; fail clearly rather than ship garbage.
       if (playlist.isFmp4) {
@@ -1377,7 +1383,7 @@ export class DownloadManager {
       this.publishDownloadNotification(task, true);
     } finally {
       if (openedFile) {
-        try { fs.closeSync(openedFile); } catch (e) { logger.warn(`HLS file close failed task=${task.id}: ${(e as Error).message}`); }
+        try { await fs.close(openedFile); } catch (e) { logger.warn(`HLS file close failed task=${task.id}: ${(e as Error).message}`); }
       }
     }
   }
