@@ -44,7 +44,10 @@ export struct PlayerStatsHud {
   }
 
   aboutToDisappear(): void {
-    this.stopPolling();
+    // The HUD is unmounted inside the parent's if-branch update. Releasing the
+    // controller's stats lease synchronously would touch an observed object
+    // during rendering (ArkUI throws for non-@Track fields); defer it one tick.
+    this.stopPolling(true);
   }
 
   private startPolling(): void {
@@ -59,14 +62,21 @@ export struct PlayerStatsHud {
     }, 500);
   }
 
-  private stopPolling(): void {
+  private stopPolling(deferRelease: boolean = false): void {
     if (this.pollTimerId >= 0) {
       clearInterval(this.pollTimerId);
       this.pollTimerId = -1;
     }
-    if (this.observedController) {
-      this.observedController.releaseStatsObservation();
-      this.observedController = null;
+    const observedController = this.observedController;
+    this.observedController = null;
+    if (observedController) {
+      if (deferRelease) {
+        setTimeout(() => {
+          observedController.releaseStatsObservation();
+        }, 0);
+      } else {
+        observedController.releaseStatsObservation();
+      }
     }
   }
 
