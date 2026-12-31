@@ -112,6 +112,10 @@ export struct VideoDetails {
   @Consume('actionHub') actionHub: ActionHub = new ActionHub();
   onRetryDescription?: () => void = undefined;
   private channelInfoService: ChannelInfoService | null = null;
+  private channelInfoTimerId: number = -1;
+  private inFlightChannelId: string = '';
+  private loadedChannelId: string = '';
+  private channelFetchGeneration: number = 0;
   private downloadManager: DownloadManager = DownloadManager.getInstance();
   private streamCategories: StreamCategories | null = null;
   private downloadDialogController: CustomDialogController | null = null;
@@ -296,6 +300,9 @@ export struct VideoDetails {
 
   aboutToDisappear() {
     this.deArrowGeneration += 1;
+    this.clearChannelInfoTimer();
+    this.channelFetchGeneration += 1;
+    this.inFlightChannelId = '';
     if (this.descSkeletonTimer >= 0) {
       clearInterval(this.descSkeletonTimer);
       this.descSkeletonTimer = -1;
@@ -482,6 +489,7 @@ export struct VideoDetails {
 
   private resetForCurrentItem(): void {
     this.channelInfoError = null;
+    this.clearChannelInfoTimer();
     const effectiveChannelId = this.channelId || this.item?.channelId || '';
     const effectiveAvatarUrl = this.channelAvatarUrl || this.item?.channelAvatarUrl || '';
     this.channelInfo = new SearchChannelItem(
@@ -495,11 +503,18 @@ export struct VideoDetails {
       ''
     );
 
-    if (!effectiveChannelId) {
+    const channelId = effectiveChannelId;
+    // Any response from the previous channel is now stale, even while the
+    // next channel is still waiting on its debounce timer.
+    if (this.inFlightChannelId.length > 0 && this.inFlightChannelId !== channelId) {
+      this.channelFetchGeneration += 1;
+      this.inFlightChannelId = '';
+    }
+    if (!channelId) {
+      this.loadedChannelId = '';
       return;
     }
 
-    const channelId = effectiveChannelId;
     const cached = PlayerSession.getInstance().getCachedChannelProfile(channelId);
     if (cached) {
       this.channelInfo = new SearchChannelItem(
@@ -512,15 +527,28 @@ export struct VideoDetails {
         cached.description || '',
         ''
       );
+      this.loadedChannelId = channelId;
       return;
     }
 
-    setTimeout(() => {
+    if (channelId === this.loadedChannelId || channelId === this.inFlightChannelId) {
+      return;
+    }
+
+    this.channelInfoTimerId = setTimeout(() => {
+      this.channelInfoTimerId = -1;
       const currentChannelId = this.channelId || this.item?.channelId || '';
       if (currentChannelId === channelId) {
         this.fetchChannelInfo();
       }
     }, 1500);
+  }
+
+  private clearChannelInfoTimer(): void {
+    if (this.channelInfoTimerId >= 0) {
+      clearTimeout(this.channelInfoTimerId);
+      this.channelInfoTimerId = -1;
+    }
   }
 
   private classifyStreamsForDownload(): void {
@@ -583,7 +611,6 @@ export struct VideoDetails {
   private async fetchChannelInfo() {
     const channelId = (this.channelId || this.item.channelId || '').trim();
     const avatarUrl = this.channelAvatarUrl || this.item.channelAvatarUrl || '';
-    Logger.debug(TAG, `[fetchChannelInfo] Starting, channelId=${channelId}`);
     // Channel browse requires UC… ids; empty / non-channel ids only produce 400 noise.
     if (!channelId || !channelId.startsWith('UC') || !this.channelInfoService) {
       if (channelId && !channelId.startsWith('UC')) {
@@ -591,9 +618,18 @@ export struct VideoDetails {
       }
       return;
     }
+    if (this.inFlightChannelId === channelId || this.loadedChannelId === channelId) {
+      return;
+    }
+    this.inFlightChannelId = channelId;
+    const gen = ++this.channelFetchGeneration;
+    Logger.debug(TAG, `[fetchChannelInfo] Starting, channelId=${channelId}`);
 
     try {
       const profile = await this.channelInfoService.fetchChannelProfile(channelId);
+      if (gen !== this.channelFetchGeneration) {
+        return;
+      }
       if (profile) {
         this.channelInfo = new SearchChannelItem(
           0,
@@ -614,12 +650,19 @@ export struct VideoDetails {
           description: profile.description || ''
         };
         PlayerSession.getInstance().setCachedChannelProfile(channelId, cacheEntry);
+        this.loadedChannelId = channelId;
       } else {
         this.channelInfoError = $r('app.string.yt_error_load_channel_info');
       }
     } catch (error) {
-      Logger.error(TAG, `[fetchChannelInfo] Failed: ${error}`);
-      this.channelInfoError = (error as Error).message || $r('app.string.yt_error_load_channel_info');
+      if (gen === this.channelFetchGeneration) {
+        Logger.error(TAG, `[fetchChannelInfo] Failed: ${error}`);
+        this.channelInfoError = (error as Error).message || $r('app.string.yt_error_load_channel_info');
+      }
+    } finally {
+      if (gen === this.channelFetchGeneration) {
+        this.inFlightChannelId = '';
+      }
     }
   }
 
