@@ -9,7 +9,7 @@ import {
 import { PlayerSession } from '../../../common/PlayerSession';
 import { ActionHub } from '../../../common/ActionHub';
 import { MediaThumb } from '../../../common/components/MediaThumb';
-import { SymbolGlyphModifier } from '@kit.ArkUI';
+import { LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import { UIConfig } from '../../../common/AppState';
 import { customVibrator } from '../../../common/VibratorUtil';
 import { customAnimationUtil } from '../../../common/AnimationUtil';
@@ -1116,7 +1116,8 @@ export struct PlayQueueList {
       dragBar: true,
       showClose: false,
       backgroundColor: $r('sys.color.background_secondary'),
-      preferType: SheetType.CENTER
+      preferType: SheetType.CENTER,
+      radius: LengthMetrics.vp(32)
     })
   }
 }

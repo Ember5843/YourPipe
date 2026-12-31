@@ -16,11 +16,21 @@
 import { window } from '@kit.ArkUI';
 import common from '@ohos.app.ability.common';
 import { Logger } from 'mediaservice';
-import { BusinessError } from '@kit.BasicServicesKit';
+import {
+  BusinessError,
+  deviceInfo,
+  SuppressWarnings,
+  SuppressWarningsType
+} from '@kit.BasicServicesKit';
 import { BreakpointSystem } from './BreakpointSystem';
 import { ColorModeManager } from '../ColorModeManager';
 
 const TAG: string = '[WindowUtil]';
+
+@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP, SuppressWarningsType.COMPATIBILITY] })
+function applyPreferredOrientation(win: window.Window, orientation: window.Orientation): Promise<void> {
+  return win.setPreferredOrientation(orientation);
+}
 
 export class WindowUtil {
   private static instance: WindowUtil;
@@ -39,6 +49,16 @@ export class WindowUtil {
       WindowUtil.instance = new WindowUtil();
     }
     return WindowUtil.instance;
+  }
+
+  private isTv(): boolean {
+    return deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV;
+  }
+
+  private isTvOr2in1OrCar(): boolean {
+    const dt = deviceInfo.deviceType;
+    return dt === deviceInfo.DeviceTypes.TYPE_TV || dt === deviceInfo.DeviceTypes.TYPE_2IN1
+      || dt === deviceInfo.DeviceTypes.TYPE_CAR;
   }
 
   public setWindowStage(windowStage: window.WindowStage): void {
@@ -156,6 +176,9 @@ export class WindowUtil {
    * 仅用户主动沉浸全屏时调用；默认进播放页 / 悬浮窗不要声明横向多窗，否则系统会强制横屏浮窗。
    */
   enableLandscapeMultiWindow(): void {
+    if (this.isTv()) {
+      return;
+    }
     if (this.mainWindowClass === undefined || this.landscapeMultiWindowEnabled) {
       return;
     }
@@ -168,6 +191,10 @@ export class WindowUtil {
   }
 
   disableLandscapeMultiWindow(): void {
+    if (this.isTv()) {
+      this.landscapeMultiWindowEnabled = false;
+      return;
+    }
     if (this.mainWindowClass === undefined || !this.landscapeMultiWindowEnabled) {
       return;
     }
@@ -275,13 +302,18 @@ export class WindowUtil {
     AppStorage.setOrCreate('playerControlAvoidRight', right);
   }
 
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP, SuppressWarningsType.COMPATIBILITY] })
   setMainWindowOrientation(orientation: window.Orientation, callback?: Function, errorCallback?: Function): void {
+    if (this.isTvOr2in1OrCar()) {
+      callback?.();
+      return;
+    }
     if (this.mainWindowClass === undefined) {
       Logger.error(`MainWindowClass is undefined`);
       errorCallback?.();
       return;
     }
-    this.mainWindowClass.setPreferredOrientation(orientation).then(() => {
+    applyPreferredOrientation(this.mainWindowClass, orientation).then(() => {
       callback?.();
     }).catch((err: BusinessError) => {
       Logger.error(`Failed to set the ${orientation} of main window. Code:${err.code}, message:${err.message}`);
@@ -289,7 +321,11 @@ export class WindowUtil {
     });
   }
 
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
   disableWindowSystemBar(): void {
+    if (this.isTvOr2in1OrCar()) {
+      return;
+    }
     if (this.mainWindowClass === undefined) {
       Logger.error(`MainWindowClass is undefined`);
       return;
@@ -299,7 +335,11 @@ export class WindowUtil {
     });
   }
 
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
   enableWindowSystemBar(): void {
+    if (this.isTvOr2in1OrCar()) {
+      return;
+    }
     if (this.mainWindowClass === undefined) {
       Logger.error(`MainWindowClass is undefined`);
       return;
@@ -326,7 +366,11 @@ export class WindowUtil {
    * so clock / icons remain readable. Pass restore=true when leaving player
    * to follow light/dark theme again.
    */
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
   setPlayerStatusBarStyle(onPlayerPage: boolean): void {
+    if (this.isTvOr2in1OrCar()) {
+      return;
+    }
     if (this.mainWindowClass === undefined) {
       Logger.error(`MainWindowClass is undefined`);
       return;

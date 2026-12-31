@@ -38,7 +38,8 @@ import {
   SubtitleTrack,
   SubtitleErrorKind,
   HeatmapPoint,
-  StoryboardInfo
+  StoryboardInfo,
+  VideoHwCaps
 } from 'mediaservice';
 import { PlayerStatsHud } from './PlayerStatsHud';
 import { PlayerEnvironmentService } from '../PlayerEnvironmentService';
@@ -1393,7 +1394,7 @@ export struct VideoPlayer {
       ForEach(['fit', 'fill', 'stretch'] as VideoAspectMode[], (mode: VideoAspectMode) => {
         MenuItem({
           content: $r(`app.string.yt_aspect_${mode}`),
-          endIcon: this.videoAspectMode === mode ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: this.videoAspectMode === mode ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -1584,6 +1585,10 @@ export struct VideoPlayer {
       return;
     }
     if (this.gestureStartX < this.containerVpWidth / 2) {
+      if (deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV) {
+        this.ignorePlayerPan('brightness-tv-unavailable');
+        return;
+      }
       if (!this.playbackConfig.gestureBrightnessEnabled) {
         this.ignorePlayerPan('brightness-disabled');
         return;
@@ -1928,7 +1933,7 @@ export struct VideoPlayer {
       ForEach([0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0], (speed: number) => {
         MenuItem({
           content: speed + 'x',
-          endIcon: this.vm.playbackSpeed === speed ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: this.vm.playbackSpeed === speed ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -1977,7 +1982,7 @@ export struct VideoPlayer {
         }
         MenuItem({
           content: $r('app.string.yt_player_subtitle_off'),
-          endIcon: !this.hasActiveSubtitleInList() ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: !this.hasActiveSubtitleInList() ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -1991,7 +1996,7 @@ export struct VideoPlayer {
         ForEach(this.getSortedSubtitleEntries(), (entry: SubtitleTrackMenuEntry) => {
           MenuItem({
             content: entry.label,
-            endIcon: this.vm.currentSubtitleUrl === entry.track.url ? $r('sys.symbol.checkmark') : ''
+            symbolEndIcon: this.vm.currentSubtitleUrl === entry.track.url ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
           })
             .contentFontColor($r('sys.color.font_primary'))
             .contentFont({ size: 14 })
@@ -2009,7 +2014,7 @@ export struct VideoPlayer {
         MenuItemGroup({ header: $r('app.string.yt_player_subtitle_secondary') }) {
           MenuItem({
             content: $r('app.string.yt_player_subtitle_secondary_off'),
-            endIcon: this.vm.secondarySubtitleIndex < 0 ? $r('sys.symbol.checkmark') : ''
+            symbolEndIcon: this.vm.secondarySubtitleIndex < 0 ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
           })
             .contentFontColor($r('sys.color.font_primary'))
             .contentFont({ size: 14 })
@@ -2022,7 +2027,7 @@ export struct VideoPlayer {
           ForEach(this.getSecondarySubtitleEntries(), (entry: SubtitleTrackMenuEntry) => {
             MenuItem({
               content: entry.label,
-              endIcon: this.vm.secondarySubtitleIndex === entry.originalIndex ? $r('sys.symbol.checkmark') : ''
+              symbolEndIcon: this.vm.secondarySubtitleIndex === entry.originalIndex ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
             })
               .contentFontColor($r('sys.color.font_primary'))
               .contentFont({ size: 14 })
@@ -2276,7 +2281,7 @@ export struct VideoPlayer {
       ForEach(this.controller.getAudioStreamList(), (stream: StreamInfo, index: number) => {
         MenuItem({
           content: this.getAudioLabel(stream),
-          endIcon: this.getSelectedAudioIndex() === index ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: this.getSelectedAudioIndex() === index ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -2302,7 +2307,10 @@ export struct VideoPlayer {
       ForEach(this.controller.getMergedVideoList(), (entry: VideoEntry, index: number) => {
         MenuItem({
           content: this.getVideoLabel(entry.stream),
-          endIcon: this.getSelectedVideoIndex() === index ? $r('sys.symbol.checkmark') : ''
+          labelInfo: (entry.stream.height ?? 0) > 2160
+            && !VideoHwCaps.isCodecHardwareFriendly(entry.stream.codecs)
+            ? $r('app.string.yt_stats_sw_decode') : undefined,
+          symbolEndIcon: this.getSelectedVideoIndex() === index ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -2811,7 +2819,10 @@ export struct VideoPlayer {
     const values: string[] = [];
     if (stream.quality?.trim()) values.push(stream.quality);
     if (stream.codecs?.trim()) values.push(stream.codecs);
-    return values.join(' · ');
+    if (values.length > 0) {
+      return values.join(' · ');
+    }
+    return stream.itag !== undefined ? `itag ${stream.itag}` : 'Unknown';
   }
 
   private getSelectedMenuBackground(): string {
@@ -4009,6 +4020,7 @@ export struct VideoPlayer {
       backgroundColor: $r('app.color.yourtube_bg_page'),
       preferType: SheetType.CENTER,
       showClose: false,
+      radius: LengthMetrics.vp(32),
       onAppear: () => this.onControlMenuAppear(),
       onWillDisappear: () => this.onControlMenuDisappear()
     })
@@ -4158,8 +4170,8 @@ export struct VideoPlayer {
         MenuItem({
           symbolStartIcon: this.menuSymbol($r('sys.symbol.key_shield_fill')),
           content: $r('app.string.yt_exp_sb_whitelist_channel'),
-          endIcon: this.experimentalConfig.isChannelWhitelisted(this.currentChannelId())
-            ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: this.experimentalConfig.isChannelWhitelisted(this.currentChannelId())
+            ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -4210,7 +4222,7 @@ export struct VideoPlayer {
       MenuItem({
         symbolStartIcon: this.menuSymbol($r('sys.symbol.info_circle')),
         content: $r('app.string.yt_player_stats_for_nerds'),
-        endIcon: this.showStatsOverlay ? $r('sys.symbol.checkmark') : ''
+        symbolEndIcon: this.showStatsOverlay ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
       })
         .contentFontColor($r('sys.color.font_primary'))
         .contentFont({ size: 14 })
@@ -4248,8 +4260,8 @@ export struct VideoPlayer {
         MenuItem({
           symbolStartIcon: this.menuSymbol($r('sys.symbol.key_shield_fill')),
           content: $r('app.string.yt_exp_sb_whitelist_channel'),
-          endIcon: this.experimentalConfig.isChannelWhitelisted(this.currentChannelId())
-            ? $r('sys.symbol.checkmark') : ''
+          symbolEndIcon: this.experimentalConfig.isChannelWhitelisted(this.currentChannelId())
+            ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
         })
           .contentFontColor($r('sys.color.font_primary'))
           .contentFont({ size: 14 })
@@ -4262,7 +4274,7 @@ export struct VideoPlayer {
       MenuItem({
         symbolStartIcon: this.menuSymbol($r('sys.symbol.info_circle')),
         content: $r('app.string.yt_player_stats_for_nerds'),
-        endIcon: this.showStatsOverlay ? $r('sys.symbol.checkmark') : ''
+        symbolEndIcon: this.showStatsOverlay ? this.menuSymbol($r('sys.symbol.checkmark')) : undefined
       })
         .contentFontColor($r('sys.color.font_primary'))
         .contentFont({ size: 14 })

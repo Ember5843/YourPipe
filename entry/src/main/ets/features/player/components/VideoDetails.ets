@@ -979,6 +979,7 @@ export struct VideoDetails {
       preferType: SheetType.CENTER,
       showClose: false,
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
+      radius: LengthMetrics.vp(32),
       onWillDisappear: () => {
         this.activeSheet = 0;
         this.showSavePlaylistSheet = false;

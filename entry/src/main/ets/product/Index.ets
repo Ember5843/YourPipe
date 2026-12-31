@@ -6,6 +6,7 @@ import { i18n } from '@kit.LocalizationKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
+import { deviceInfo, SuppressWarnings, SuppressWarningsType } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { ActionHub, ActionHubEvent } from '../common/ActionHub';
 import { AuthSessionManager, ChallengeCookies, CHALLENGE_COOKIE_STORAGE_NAME, SearchChannelItem,
@@ -68,7 +69,7 @@ import {
   SystemMaterialParams
 } from '@kit.UIDesignKit';
 import { MediaThumb } from '../common/components/MediaThumb';
-import { TipsDialog, curves, SymbolGlyphModifier } from '@kit.ArkUI';
+import { TipsDialog, curves, LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 import { UIConfig, YourtubeDarkMode } from '../common/AppState';
 import { ColorModeManager } from '../common/ColorModeManager';
 import { buildTitleMenu, buildYourTubeTitleBar } from '../common/components/HdsTitleBar';
@@ -108,6 +109,7 @@ const PREF_SECURE_SHIELD_DONT_SHOW: string = 'cfg_secureShieldDontShow';
 @Entry
 @Component
 @Preview
+@SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
 struct Index {
   @Provide('safeAreaTop') safeAreaTop: number = 0;
   @Provide('safeAreaBottom') safeAreaBottom: number = 0;
@@ -216,7 +218,10 @@ struct Index {
 
   private onMiniBarCoverTap(): void {
     if (!this.miniBarExpanded) {
-      this.tabsController.applyMiniBarStyle(HdsBarStyle.EXPAND);
+      if (MaterialUtil.isHandednessAdaptiveDevice()
+        && canIUse('SystemCapability.UIDesign.HDSComponent.Core')) {
+        this.tabsController.applyMiniBarStyle(HdsBarStyle.EXPAND);
+      }
       return;
     }
     this.resumeFromMiniBar();
@@ -805,11 +810,14 @@ struct Index {
         windowClass.setWindowLayoutFullScreen(true);
         const isDarkMode = ColorModeManager.isEffectiveDarkMode(hostContext);
         const contentColor = isDarkMode ? '#FFFFFF' : '#000000';
-        windowClass.setWindowSystemBarProperties({
-          statusBarContentColor: contentColor,
-          navigationBarColor: '#00000000',
-          navigationBarContentColor: contentColor
-        });
+        const dt = deviceInfo.deviceType;
+        if (dt !== deviceInfo.DeviceTypes.TYPE_TV && dt !== deviceInfo.DeviceTypes.TYPE_2IN1) {
+          windowClass.setWindowSystemBarProperties({
+            statusBarContentColor: contentColor,
+            navigationBarColor: '#00000000',
+            navigationBarContentColor: contentColor
+          });
+        }
 
         const type = window.AvoidAreaType.TYPE_SYSTEM;
         const avoidArea = windowClass.getWindowAvoidArea(type);
@@ -1692,7 +1700,11 @@ struct Index {
     }
   }
 
-  private buildHdsTabsFloatingStyle(): HdsTabsFloatingStyle {
+  private buildHdsTabsFloatingStyle(): HdsTabsFloatingStyle | undefined {
+    // HDS 悬浮页签栏对 TV 不可用；TV 走不传平铺样式的降级路径。
+    if (deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV) {
+      return undefined;
+    }
     // 悬浮页签栏与屏幕底边的间距：有手势条时贴在其上方；无手势条（记为 0）时给 24vp
     // 下限——原 8vp 会让整条栏"沉"在屏幕底边（观感重心向下）。
     const bottomMargin = this.naviIndicatorHeight > 0
@@ -1701,13 +1713,14 @@ struct Index {
     const base: HdsTabsFloatingStyle = {
       barBottomMargin: bottomMargin
     };
-    if (MaterialUtil.isHandednessAdaptiveDevice()) {
+    if (MaterialUtil.isHandednessAdaptiveDevice()
+      && canIUse('SystemCapability.UIDesign.HDSComponent.Core')) {
       base.adaptToHandedness = true;
     }
     if (this.immersiveMaterialEffect !== undefined) {
       base.systemMaterialEffect = this.immersiveMaterialEffect;
     }
-    if (this.shouldShowMiniBar()) {
+    if (this.shouldShowMiniBar() && canIUse('SystemCapability.UIDesign.HDSComponent.Core')) {
       base.miniBar = {
         miniBarBuilder: (): void => {
           this.AudioMiniBarBuilder();
@@ -1836,7 +1849,7 @@ struct Index {
       preferType: SheetType.CENTER,
       showClose: false,
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
-      radiusRenderStrategy: RenderStrategy.OFFSCREEN,
+      radius: LengthMetrics.vp(32),
       onDisappear: () => {
         this.optionsSheetActions.clearPath();
         AppStorage.setOrCreate('optionsHighlightKey', '');

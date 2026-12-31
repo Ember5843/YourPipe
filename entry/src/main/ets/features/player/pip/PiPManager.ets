@@ -1,6 +1,7 @@
 import { AppLog } from '../../../common/AppLog';
 import { PiPWindow } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { PlayerSession } from '../../../common/PlayerSession';
 import { PlayerPresentation } from '../../../common/PlayerPresentation';
 import { AvPlayerController, PlaybackState } from 'mediaservice';
@@ -95,6 +96,10 @@ export class PiPManager {
    * 是否支持画中画（设备能力检测）。
    */
   isPiPSupported(): boolean {
+    const dt = deviceInfo.deviceType;
+    if (dt === deviceInfo.DeviceTypes.TYPE_TV || dt === deviceInfo.DeviceTypes.TYPE_CAR) {
+      return false;
+    }
     try {
       return PiPWindow.isPiPEnabled();
     } catch (e) {
@@ -148,6 +153,10 @@ export class PiPManager {
    * videoWidth/videoHeight 用于计算 PiP 窗口比例（必须大于 0）。
    */
   async init(ctx: common.UIAbilityContext, videoWidth: number, videoHeight: number): Promise<boolean> {
+    if (!this.isPiPSupported()) {
+      logger.info(`${TAG} init skipped: PiP unsupported on ${deviceInfo.deviceType}`);
+      return false;
+    }
     this.attachPlaybackStateSource();
     const currentSessionId = PlayerSession.getInstance().sessionId;
     if (this.isInitialized && this.pipController) {
@@ -406,6 +415,9 @@ export class PiPManager {
    * 启动画中画。返回是否成功（内部捕获异常）。
    */
   async startPiP(): Promise<boolean> {
+    if (!this.isPiPSupported()) {
+      return false;
+    }
     if (!this.pipController) {
       logger.warn(`${TAG} startPiP failed: controller not created`);
       return false;
@@ -445,6 +457,10 @@ export class PiPManager {
    * 设置是否在应用返回桌面时自动启动画中画（home 键场景）。
    */
   setAutoStart(enabled: boolean): void {
+    if (!this.isPiPSupported()) {
+      this.desiredAutoStart = false;
+      return;
+    }
     this.desiredAutoStart = enabled;
     if (!this.pipController) {
       logger.info(`${TAG} setAutoStart deferred=${enabled}`);
