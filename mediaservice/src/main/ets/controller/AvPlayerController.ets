@@ -2045,7 +2045,7 @@ export class AvPlayerController {
     // VP9/AV1，全局剔除会让用户设置的 2K/4K/8K 上限永远封顶在 1080p H.264。
     const underCap = entries.filter(e => this.resolutionLabelHeight(e.stream) <= maxHeight);
     const pool = underCap.length > 0 ? underCap : entries;
-    const selected = pool.slice().sort((a: VideoEntry, b: VideoEntry): number => {
+    const compareEntries = (a: VideoEntry, b: VideoEntry): number => {
       const h = this.resolutionLabelHeight(b.stream) - this.resolutionLabelHeight(a.stream);
       if (h !== 0) {
         return h;
@@ -2060,7 +2060,19 @@ export class AvPlayerController {
         return codec;
       }
       return (b.stream.bitrate || 0) - (a.stream.bitrate || 0);
-    })[0];
+    };
+    let selected = pool.slice().sort(compareEntries)[0];
+    // 'best' is the explicit no-cap mode, but 8K software decode cannot stay
+    // realtime on most devices (audio/video desync). Cap to 2160p only when a
+    // <=2160p alternative exists; the quality menu still offers 8K manually.
+    if (prefs.defaultQuality === 'best' && selected
+      && this.resolutionLabelHeight(selected.stream) > 2160
+      && !VideoHwCaps.isCodecHardwareFriendly(selected.stream.codecs)) {
+      const capped = pool.filter(e => this.resolutionLabelHeight(e.stream) <= 2160);
+      if (capped.length > 0) {
+        selected = capped.sort(compareEntries)[0];
+      }
+    }
     if (selected) {
       const caps = VideoHwCaps.get();
       Logger.info(TAG,

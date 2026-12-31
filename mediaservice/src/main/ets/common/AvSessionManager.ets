@@ -51,6 +51,8 @@ export class AvSessionManager {
   private lastMetadataArtist: string = '';
   private lastMetadataDuration: number = 0;
   private lastMetadataAssetId: string = 'default';
+  /** Dedupes identical AVMetadata pushes (including image presence). */
+  private lastPushedMetaKey: string = '';
   private pendingMetadata: PendingMetadataParams | null = null;
   private audioSessionManager: audio.AudioSessionManager | undefined = undefined;
   private audioRoutingManager: audio.AudioRoutingManager | undefined = undefined;
@@ -137,6 +139,7 @@ export class AvSessionManager {
 
     try {
       this.session = await avSession.createAVSession(this.context, 'YourPipe', 'video');
+      this.lastPushedMetaKey = '';
       // 🔑 Pin session to AppStorage to prevent ArkTS GC from collecting the JS wrapper
       // (GC can destroy the NapiAVSession object even though the native side still holds it,
       //  causing the system to lose track of our session and apply background muting)
@@ -185,6 +188,7 @@ export class AvSessionManager {
     this.artworkGeneration++;
     this.inFlightArtworkKey = '';
     this.pendingMetadata = null;
+    this.lastPushedMetaKey = '';
     this.releaseCachedArtwork();
     this.deactivateForPause();
     this.unregisterAudioRoutingListener();
@@ -292,10 +296,18 @@ export class AvSessionManager {
     this.lastMetadataDuration = duration;
     this.lastMetadataAssetId = assetId;
 
-    // 1. Immediately push text/duration metadata, reusing cached PixelMap whenever
-    //    available so a duration update never erases the system media card cover.
+    // 1. Push text/duration metadata, reusing cached PixelMap whenever available so
+    //    a duration update never erases the system media card cover. When artwork is
+    //    still coming, wait for it instead of pushing an image-less AVMetadata (the
+    //    system logs `do metadata set with img uri empty` for those).
     const cachedPm = isSameArtwork ? this.cachedArtworkPixelMap : undefined;
-    this.pushMetadataToSession(assetId, title, artist, duration, cachedPm, undefined);
+    const candidates = artworkKey.length > 0
+      ? this.buildThumbnailCandidates(cleanUrl, cleanVideoId)
+      : [];
+    const deferForArtwork = artworkKey.length > 0 && !cachedPm && candidates.length > 0;
+    if (!deferForArtwork) {
+      this.pushMetadataToSession(assetId, title, artist, duration, cachedPm, undefined);
+    }
 
     // 2. Load artwork asynchronously when requested and not yet cached / in-flight.
     if (!loadArtwork || artworkKey.length === 0) {
@@ -305,7 +317,6 @@ export class AvSessionManager {
       return;
     }
 
-    const candidates = this.buildThumbnailCandidates(cleanUrl, cleanVideoId);
     if (candidates.length === 0) {
       return;
     }
@@ -343,12 +354,31 @@ export class AvSessionManager {
               undefined,
               fallbackHttp
             );
+          } else {
+            // Artwork unavailable: publish the latest text metadata so title/artist
+            // are not stuck behind a deferred initial push.
+            this.pushMetadataToSession(
+              this.lastMetadataAssetId,
+              this.lastMetadataTitle,
+              this.lastMetadataArtist,
+              this.lastMetadataDuration,
+              undefined,
+              undefined
+            );
           }
         }
       })
       .catch(() => {
         if (artGen === this.artworkGeneration) {
           this.inFlightArtworkKey = '';
+          this.pushMetadataToSession(
+            this.lastMetadataAssetId,
+            this.lastMetadataTitle,
+            this.lastMetadataArtist,
+            this.lastMetadataDuration,
+            undefined,
+            undefined
+          );
         }
       });
   }
@@ -364,6 +394,13 @@ export class AvSessionManager {
     if (!this.session) {
       return;
     }
+    const hasImage = Boolean(pixelMap) || Boolean(fallbackUrl);
+    const imageKind = pixelMap ? 'pm' : (fallbackUrl ? 'url' : 'none');
+    const metaKey = `${assetId}|${title}|${artist}|${Math.round(Math.max(0, duration) * 1000)}|${imageKind}`;
+    if (metaKey === this.lastPushedMetaKey) {
+      return;
+    }
+    this.lastPushedMetaKey = metaKey;
     const generation = ++this.metadataGeneration;
     const metadata: avSession.AVMetadata = {
       assetId: assetId,
@@ -382,8 +419,11 @@ export class AvSessionManager {
     this.session.setAVMetadata(metadata).then(() => {
       if (generation !== this.metadataGeneration) return;
       this.currentMetadata = metadata;
-      Logger.debug(TAG, `setAVMetadata: assetId=${assetId}, title=${title}, duration=${duration}s, hasImg=${Boolean(pixelMap || fallbackUrl)}`);
+      Logger.debug(TAG, `setAVMetadata: assetId=${assetId}, title=${title}, duration=${duration}s, hasImg=${hasImage}, imgKind=${imageKind}`);
     }).catch((e: BusinessError) => {
+      if (this.lastPushedMetaKey === metaKey) {
+        this.lastPushedMetaKey = '';
+      }
       Logger.error(TAG, `setAVMetadata failed: code=${e.code}, message=${e.message}`);
     });
   }

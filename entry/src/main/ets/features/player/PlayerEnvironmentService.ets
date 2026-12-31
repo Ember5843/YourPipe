@@ -1,4 +1,10 @@
-import { settings, commonEventManager } from '@kit.BasicServicesKit';
+import {
+  settings,
+  commonEventManager,
+  deviceInfo,
+  SuppressWarnings,
+  SuppressWarningsType
+} from '@kit.BasicServicesKit';
 import { audio } from '@kit.AudioKit';
 import { window } from '@kit.ArkUI';
 import { Logger } from 'mediaservice';
@@ -72,7 +78,12 @@ export class PlayerEnvironmentService {
   }
 
   /** 设置窗口亮度（0-1） */
+  @SuppressWarnings({ rules: [SuppressWarningsType.SYSCAP] })
   setBrightness(value: number): void {
+    // TV 无窗口亮度调节能力；该 API 对 tv 不可用，直接跳过。
+    if (deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV) {
+      return;
+    }
     if (this.mainWin) {
       this.mainWin.setWindowBrightness(Math.max(0, Math.min(1, value))).catch((e: Error) => {
         Logger.warn(TAG, `setWindowBrightness failed: ${e.message}`);

@@ -14,7 +14,7 @@ import { AppLog } from '../../common/AppLog';
  * limitations under the License.
  */
 
-import { uiObserver, window, curves } from '@kit.ArkUI';
+import { uiObserver, window, curves, LengthMetrics } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { harmonyShare, systemShare } from '@kit.ShareKit';
@@ -1385,7 +1385,8 @@ export struct VideoPlayerPage {
       preferType: SheetType.CENTER,
       // 关闭 sheet 自带的右上角关闭按钮：全屏态下它会与面板顶部 Tab 栏重叠，
       // 关闭交互由拖拽条（dragBar）和点击空白处承担
-      showClose: false
+      showClose: false,
+      radius: LengthMetrics.vp(32)
     })
   }
 }

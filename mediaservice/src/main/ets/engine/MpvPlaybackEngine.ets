@@ -7,6 +7,7 @@ import { PlaybackEngine, PlaybackEngineState, PlaybackState, PlaybackErrorCatego
 import Logger from '../utils/Logger';
 import { VideoHwCaps } from './VideoHwCaps';
 import { AppHttpProxySnapshot, HttpProxyOptions } from 'youtube_core';
+import { deviceInfo } from '@kit.BasicServicesKit';
 
 const TAG: string = '[PlayerLog][MpvPlaybackEngine]';
 
@@ -1179,9 +1180,12 @@ export class MpvPlaybackEngine implements PlaybackEngine {
       if (hwdec.length > 0 && hwdec !== this.lastLoggedHwdec) {
         this.lastLoggedHwdec = hwdec;
         const soft = hwdec === 'no' || hwdec.indexOf('ohcodec') < 0;
+        const softTag = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV
+          ? ' (software path — TV)'
+          : ' (software path — thermal risk)';
         Logger.info(TAG,
           `decoder: hwdec-current=${hwdec} codec=${snap.videoCodec} ${snap.videoWidth}x${snap.videoHeight}` +
-          `${soft ? ' (software path — thermal risk)' : ' (ohcodec hard path)'}`);
+          `${soft ? softTag : ' (ohcodec hard path)'}`);
       }
       const a = info.audio.length > 0 ? info.audio[0] : null;
       if (a) {
