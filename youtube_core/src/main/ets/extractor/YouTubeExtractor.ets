@@ -162,6 +162,11 @@ export interface PlaybackExtractionHooks {
   onStreamingContext?: (context: PlaybackStreamingContext) => void;
 }
 
+interface HdrResolution {
+  isHdr: boolean;
+  colorTransfer?: string;
+}
+
 /**
  * Android visitor ID request context
  */
@@ -686,6 +691,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   private decoderPlayerId: string | null = null;
   private decoderPlayerJsUrl: string | null = null;
   private localCipherPreparePromise: Promise<boolean> | null = null;
+  private unsupportedItagLogged: Set<number> = new Set<number>();
 
   // Selected stream client streaming data (PipePipe configuredStreamingData)
   private configuredStreamingData: StreamingData | undefined;
@@ -1014,6 +1020,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
           codec: fmt.codecs,
           width: undefined,
           height: undefined,
+          isHdr: false,
           sabrInfo: sabrInfo
         };
         if (!containSimilarStream(stream, this.cachedAudioStreams)) {
@@ -1052,6 +1059,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
           codec: fmt.codecs,
           width: fmt.width,
           height: fmt.height,
+          isHdr: fmt.isHdr === true,
+          colorTransfer: fmt.colorTransfer,
           sabrInfo: sabrInfo
         };
         if (!containSimilarStream(stream, this.cachedVideoOnlyStreams)) {
@@ -1267,6 +1276,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       const targetDurationSec = fmt.targetDurationSec !== undefined
         ? this.parseIntSafe(String(fmt.targetDurationSec))
         : undefined;
+      const itagItem = ItagItem.isSupported(fmt.itag) ? ItagItem.getItag(fmt.itag) : undefined;
+      const hdr = this.resolveHdrInfo(fmt, codecs || '', itagItem);
       const meta: YoutubeSabrFormatMeta = {
         itag: fmt.itag,
         mimeType: mime,
@@ -1277,7 +1288,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
         xtags: fmt.xtags,
         isAudio: isAudio,
         isVideo: isVideo && !isAudio,
-        qualityLabel: fmt.qualityLabel,
+        qualityLabel: this.resolveQualityLabel(fmt, itagItem, hdr.isHdr),
         codecs: codecs,
         audioTrackId: trackId || undefined,
         // Prefer raw YouTube displayName; else raw track id — no synthesized labels.
@@ -1292,7 +1303,9 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
         approxDurationMs: approxDurationMs,
         targetDurationSec: targetDurationSec,
         // PipePipe parseSabrFormats: formatData.getBoolean("isDrc", false).
-        drc: fmt.isDrc === true
+        drc: fmt.isDrc === true,
+        isHdr: hdr.isHdr,
+        colorTransfer: hdr.colorTransfer
       };
       out.push(meta);
     }
@@ -3150,6 +3163,42 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
   // Stream extraction helpers (ported from YoutubeStreamExtractor)
   // ========================================================================
 
+  /**
+   * Resolve authoritative HDR metadata: colorInfo transfer first, then the
+   * YouTube qualityLabel, then the itag table / codec profile as a fallback.
+   */
+  private resolveHdrInfo(formatData: Format, codec: string, itagItem?: ItagItem): HdrResolution {
+    const transferRaw = (formatData.colorInfo?.transferCharacteristics || '').trim();
+    const transferUpper = transferRaw.toUpperCase();
+    if (transferUpper.includes('SMPTEST2084') || transferUpper.includes('ARIB_STD_B67')
+      || transferUpper.includes('PQ') || transferUpper.includes('HLG')) {
+      return { isHdr: true, colorTransfer: transferRaw };
+    }
+    const label = (formatData.qualityLabel || '').trim();
+    if (/\bhdr\b/i.test(label)) {
+      return { isHdr: true, colorTransfer: transferRaw.length > 0 ? transferRaw : undefined };
+    }
+    if (itagItem?.isHdr() === true) {
+      return { isHdr: true, colorTransfer: transferRaw.length > 0 ? transferRaw : undefined };
+    }
+    if (/^(?:vp09\.02|av01\.\d+\.\d+M?\.10)/i.test(codec)) {
+      return { isHdr: true, colorTransfer: transferRaw.length > 0 ? transferRaw : undefined };
+    }
+    return { isHdr: false };
+  }
+
+  /** Prefer YouTube's authoritative qualityLabel; append HDR when missing. */
+  private resolveQualityLabel(formatData: Format, itagItem: ItagItem | undefined, isHdr: boolean): string {
+    let label = (formatData.qualityLabel || '').trim();
+    if (label.length === 0) {
+      label = (itagItem?.getResolutionString() || '').trim();
+    }
+    if (isHdr && !/\bhdr\b/i.test(label)) {
+      label = label.length > 0 ? `${label} HDR` : 'HDR';
+    }
+    return label;
+  }
+
   private getStreamsFromStreamingDataKey(
     videoId: string,
     streamingData: StreamingData | undefined,
@@ -3168,7 +3217,16 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       try {
         if (!formatData.itag) continue;
         if (formatData.drmFamilies && formatData.drmFamilies.length > 0) continue;
-        const itagItem = ItagItem.getItag(formatData.itag);
+        const itagId = formatData.itag;
+        if (!ItagItem.isSupported(itagId)) {
+          if (!this.unsupportedItagLogged.has(itagId)) {
+            this.unsupportedItagLogged.add(itagId);
+            logger.debug(`[STREAM] unsupported itag=${itagId} ignored=${ItagItem.isIgnoredItag(itagId)} `
+              + `mime=${formatData.mimeType || ''} label=${formatData.qualityLabel || ''}`);
+          }
+          continue;
+        }
+        const itagItem = ItagItem.getItag(itagId);
         if (itagItem.itagType === itagTypeWanted) {
           const itagInfo = this.buildAndAddItagInfoToList(videoId, formatData, itagItem, itagItem.itagType, contentPlaybackNonce);
           if (itagInfo && itagItem.itagType === ItagType.AUDIO) {
@@ -3216,6 +3274,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     const mimeType = formatData.mimeType || '';
     const codec = mimeType.includes('codecs') ? mimeType.split('"')[1] : '';
     const fps = formatData.fps ?? -1;
+    const hdr = this.resolveHdrInfo(formatData, codec, itagItem);
 
     itagItem.setBitrate(formatData.bitrate ?? 0);
     itagItem.setWidth(formatData.width ?? 0);
@@ -3247,6 +3306,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     if (obfuscatedSignature !== null) {
       itagInfo.setObfuscatedSignature(obfuscatedSignature);
     }
+    itagInfo.setQualityLabel(this.resolveQualityLabel(formatData, itagItem, hdr.isHdr));
+    itagInfo.setHdrInfo(hdr.isHdr, hdr.colorTransfer);
 
     const isOtf = formatData.type === 'FORMAT_STREAM_TYPE_OTF';
     itagInfo.setIsUrl(!isOtf);
@@ -3455,7 +3516,7 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
     const itagItem = itagInfo.getItagItem();
     const mimeType = getMediaFormatMimeType(itagItem.getMediaFormat());
     const container = getMediaFormatSuffix(itagItem.getMediaFormat());
-    const resolutionString = itagItem.getResolutionString() || '';
+    const resolutionString = itagInfo.getQualityLabel() || itagItem.getResolutionString() || '';
 
     const stream: StreamInfo = {
       url: itagInfo.getContent(),
@@ -3488,6 +3549,8 @@ export class YouTubeExtractor implements CommentsBackend, LiveChatBackend {
       codec: itagItem.getCodec(),
       width: itagItem.getWidth() > 0 ? itagItem.getWidth() : undefined,
       height: itagItem.getHeight() > 0 ? itagItem.getHeight() : undefined,
+      isHdr: itagInfo.getIsHdr(),
+      colorTransfer: itagInfo.getColorTransfer(),
     };
 
     return stream;

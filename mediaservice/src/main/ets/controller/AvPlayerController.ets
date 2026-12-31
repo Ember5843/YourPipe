@@ -2015,6 +2015,11 @@ export class AvPlayerController {
     return pool.slice().sort((a: StreamInfo, b: StreamInfo): number => {
       const h = this.resolutionLabelHeight(b) - this.resolutionLabelHeight(a);
       if (h !== 0) return h;
+      const aHdr = a.isHdr === true ? 1 : 0;
+      const bHdr = b.isHdr === true ? 1 : 0;
+      if (aHdr !== bHdr) {
+        return prefs.preferHdr ? (bHdr - aHdr) : (aHdr - bHdr);
+      }
       const hw = Number(VideoHwCaps.isCodecHardwareFriendly(b.codecs))
         - Number(VideoHwCaps.isCodecHardwareFriendly(a.codecs));
       if (hw !== 0) return hw;
@@ -2050,6 +2055,11 @@ export class AvPlayerController {
       if (h !== 0) {
         return h;
       }
+      const aHdr = a.stream.isHdr === true ? 1 : 0;
+      const bHdr = b.stream.isHdr === true ? 1 : 0;
+      if (aHdr !== bHdr) {
+        return prefs.preferHdr ? (bHdr - aHdr) : (aHdr - bHdr);
+      }
       const hw = Number(VideoHwCaps.isCodecHardwareFriendly(b.stream.codecs))
         - Number(VideoHwCaps.isCodecHardwareFriendly(a.stream.codecs));
       if (hw !== 0) {
@@ -2066,6 +2076,7 @@ export class AvPlayerController {
       Logger.info(TAG,
         `selectBestVideoEntry: ${selected.stream.quality || '-'} codec=${selected.stream.codecs} ` +
         `itag=${selected.stream.itag} hwFriendly=${VideoHwCaps.isCodecHardwareFriendly(selected.stream.codecs)} ` +
+        `hdr=${selected.stream.isHdr === true ? 1 : 0} preferHdr=${prefs.preferHdr} ` +
         `caps[avc=${caps.avc},hevc=${caps.hevc},vp9=${caps.vp9},av1=${caps.av1}]`);
     }
     return selected;

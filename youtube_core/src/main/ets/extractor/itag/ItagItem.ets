@@ -85,6 +85,16 @@ export class ItagItem {
     new ItagItem(313, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '2160p'),
     new ItagItem(315, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '2160p60', 60),
 
+    // VP9 HDR
+    new ItagItem(330, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '144p60 HDR', 60),
+    new ItagItem(331, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '240p60 HDR', 60),
+    new ItagItem(332, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '360p60 HDR', 60),
+    new ItagItem(333, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '480p60 HDR', 60),
+    new ItagItem(334, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '720p60 HDR', 60),
+    new ItagItem(335, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '1080p60 HDR', 60),
+    new ItagItem(336, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '1440p60 HDR', 60),
+    new ItagItem(337, ItagType.VIDEO_ONLY, MediaFormat.WEBM, '2160p60 HDR', 60),
+
     // AV1
     new ItagItem(394, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '144p'),
     new ItagItem(395, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '240p'),
@@ -96,16 +106,28 @@ export class ItagItem {
     new ItagItem(401, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '2160p HFR'),
     new ItagItem(402, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '4320p HFR'),
 
-    // High bitrate AV1
-    new ItagItem(698, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '720p HFR High'),
-    new ItagItem(699, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '1080p HFR High'),
-    new ItagItem(700, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '1440p HFR High'),
-    new ItagItem(701, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '2160p HFR High'),
-    new ItagItem(571, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '4320p HFR High'),
+    // AV1 HDR
+    new ItagItem(694, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '144p60 HDR', 60),
+    new ItagItem(695, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '240p60 HDR', 60),
+    new ItagItem(696, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '360p60 HDR', 60),
+    new ItagItem(697, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '480p60 HDR', 60),
+    new ItagItem(698, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '720p60 HDR', 60),
+    new ItagItem(699, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '1080p60 HDR', 60),
+    new ItagItem(700, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '1440p60 HDR', 60),
+    new ItagItem(701, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '2160p60 HDR', 60),
+    new ItagItem(702, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '4320p60 HDR', 60),
+    new ItagItem(571, ItagType.VIDEO_ONLY, MediaFormat.MPEG_4, '4320p60', 60),
   ];
+
+  /** Known formats intentionally skipped (e.g. IAMF spatial audio not confirmed playable). */
+  private static readonly IGNORED_ITAGS: Set<number> = new Set<number>([773]);
 
   static isSupported(itag: number): boolean {
     return ItagItem.ITAG_LIST.some(item => item.id === itag);
+  }
+
+  static isIgnoredItag(itag: number): boolean {
+    return ItagItem.IGNORED_ITAGS.has(itag);
   }
 
   static getItag(itagId: number): ItagItem {
@@ -186,6 +208,11 @@ export class ItagItem {
 
   getMediaFormat(): MediaFormat {
     return this.mediaFormat;
+  }
+
+  /** Whether this itag is a 10-bit HDR rendition (VP9 HDR 330-337 / AV1 HDR 694-702). */
+  isHdr(): boolean {
+    return (this.id >= 330 && this.id <= 337) || (this.id >= 694 && this.id <= 702);
   }
 
   getBitrate(): number { return this.bitrateVal; }

@@ -42,6 +42,7 @@ import {
 } from 'mediaservice';
 import { PlayerStatsHud } from './PlayerStatsHud';
 import { PlayerEnvironmentService } from '../PlayerEnvironmentService';
+import { isHdrGamma } from '../StreamStatsFormatter';
 import { ActionHub } from '../../../common/ActionHub';
 import { PlayerSession } from '../../../common/PlayerSession';
 import { PLAYER_HAS_STREAMS_KEY, PLAYER_REVIVE_REQUEST_KEY } from '../../../common/PlayerReviveSignal';import { SponsorBlockSkipper, SponsorSkipNotice } from '../../../common/experimental/SponsorBlockSkipper';
@@ -2319,7 +2320,7 @@ export struct VideoPlayer {
     .backgroundColor($r('app.color.yourtube_bg_surface'))
     .borderRadius(12)
     .menuItemDivider({ strokeWidth: LengthMetrics.vp(0.5), color: $r('sys.color.comp_divider') })
-    .width(220)
+    .width(240)
   }
 
   private getSelectedVideoIndex(): number {
@@ -2809,7 +2810,13 @@ export struct VideoPlayer {
       return $r('app.string.yt_quality_auto');
     }
     const values: string[] = [];
-    if (stream.quality?.trim()) values.push(stream.quality);
+    if (stream.quality?.trim()) {
+      let quality = stream.quality.trim();
+      if (stream.isHdr === true && !/\bhdr\b/i.test(quality)) {
+        quality = `${quality} HDR`;
+      }
+      values.push(quality);
+    }
     if (stream.codecs?.trim()) values.push(stream.codecs);
     return values.join(' · ');
   }
@@ -3035,10 +3042,18 @@ export struct VideoPlayer {
       fpsNum = Math.round(this.vm.frameRate);
     }
     const fps = fpsNum >= 48 ? `${fpsNum}fps` : '';
+    const hdr = this.vm.playerModel.currentVideoStream?.isHdr === true
+      || isHdrGamma(this.vm.colorGamma);
+    let badge = '';
     if (res && fps) {
-      return `${res} ${fps}`;
+      badge = `${res} ${fps}`;
+    } else {
+      badge = res || fps;
     }
-    return res || fps;
+    if (hdr) {
+      badge = badge.length > 0 ? `${badge} HDR` : 'HDR';
+    }
+    return badge;
   }
 
   private buildCenterPlayPointLight(): VisualEffect | undefined {

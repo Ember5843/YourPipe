@@ -52,6 +52,10 @@ export interface StreamInfo {
   isOtf?: boolean;
   /** SABR bootstrap shared across audio/video streams of the same extract. */
   sabrInfo?: YoutubeSabrInfo;
+  /** True when the stream carries HDR (PQ/HLG) video. */
+  isHdr?: boolean;
+  /** Colour transfer characteristic from YouTube colorInfo (e.g. SMPTEST2084). */
+  colorTransfer?: string;
 }
 
 export interface SelectOption {

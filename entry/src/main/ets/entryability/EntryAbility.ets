@@ -78,6 +78,7 @@ export default class EntryAbility extends UIAbility {
           subtitleOffsetMs: pb.subtitleOffsetMs,
           audioNormalizeEnabled: pb.audioNormalizeEnabled,
           audioDelayMs: pb.audioDelayMs,
+          preferHdr: pb.preferHdr,
         };
         return snapshot;
       });

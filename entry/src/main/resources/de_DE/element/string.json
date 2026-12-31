@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "Cover-Umgebungslicht"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "HDR bevorzugen"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "HDR-Streams bevorzugen, falls verfügbar. Höhere Bandbreite und mögliche CPU-Mehrlast."
         }
     ]
 }

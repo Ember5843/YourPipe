@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "Halo ambiant de couverture"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "Préférer le HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "Privilégie les flux HDR lorsqu’ils sont disponibles. Consomme plus de bande passante et peut augmenter la charge CPU."
         }
     ]
 }

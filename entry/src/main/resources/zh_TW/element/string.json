@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "封面氛圍漏光"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "優先 HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "有 HDR 串流時優先選擇。位元率更高，可能增加 CPU 負載。"
         }
     ]
 }

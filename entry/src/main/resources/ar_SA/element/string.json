@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "توهج الغلاف المحيطي"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "تفضيل HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "تفضيل تدفقات HDR عند توفرها. يستهلك نطاقًا أكبر وقد يزيد حمل CPU."
         }
     ]
 }

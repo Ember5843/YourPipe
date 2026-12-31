@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "カバーアンビエント光"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "HDR を優先"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "HDR ストリームがある場合は優先して選択します。帯域幅が増え、CPU 負荷が高くなる場合があります。"
         }
     ]
 }
