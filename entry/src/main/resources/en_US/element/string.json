@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "Cover Ambient Glow"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "Prefer HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "Prefer HDR streams when available. Uses more bandwidth and may increase CPU load."
         }
     ]
 }

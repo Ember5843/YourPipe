@@ -144,6 +144,19 @@ export struct OptionsPlaybackPage {
 
           ListItem() {
             PlaybackToggleRow({
+              title: $r('app.string.yt_setting_prefer_hdr'),
+              subtitle: $r('app.string.yt_setting_prefer_hdr_subtitle'),
+              isOn: this.playbackConfig.preferHdr,
+              themeColor: this.params.themeColor,
+              transparentBackground: true,
+              onChange: (val: boolean) => {
+                this.params.updatePlaybackConfig(cfg => cfg.preferHdr = val);
+              }
+            })
+          }
+
+          ListItem() {
+            PlaybackToggleRow({
               title: $r('app.string.yt_playback_auto_play_next'),
               isOn: this.playbackConfig.autoPlayNext,
               themeColor: this.params.themeColor,

@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "Brillo ambiental de portada"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "Preferir HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "Prioriza los flujos HDR cuando estén disponibles. Consume más ancho de banda y puede aumentar el uso de CPU."
         }
     ]
 }

@@ -30,6 +30,8 @@ export interface YoutubeSabrFormatMeta {
   approxDurationMs?: number;
   targetDurationSec?: number;
   drc?: boolean;
+  isHdr?: boolean;
+  colorTransfer?: string;
 }
 
 export class YoutubeSabrInfo {

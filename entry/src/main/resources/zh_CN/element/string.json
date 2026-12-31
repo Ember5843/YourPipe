@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "封面氛围漏光"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "优先 HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "有 HDR 流时优先选择。码率更高，可能增加 CPU 占用。"
         }
     ]
 }

@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "커버 앰비언트 글로우"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "HDR 우선"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "HDR 스트림이 있으면 우선 선택합니다. 대역폭 사용량이 늘고 CPU 부하가 증가할 수 있습니다."
         }
     ]
 }

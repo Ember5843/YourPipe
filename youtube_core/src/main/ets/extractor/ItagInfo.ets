@@ -21,6 +21,9 @@ export class ItagInfo {
   private audioTrackTypeVal: string | undefined;
   private isDrcVal: boolean = false;
   private isAutoDubbedVal: boolean = false;
+  private qualityLabelVal: string | undefined;
+  private isHdrVal: boolean = false;
+  private colorTransferVal: string | undefined;
 
   constructor(content: string, itagItem: ItagItem) {
     this.contentVal = content;
@@ -103,5 +106,26 @@ export class ItagInfo {
 
   getIsAutoDubbed(): boolean {
     return this.isAutoDubbedVal;
+  }
+
+  setQualityLabel(qualityLabel: string | undefined): void {
+    this.qualityLabelVal = qualityLabel;
+  }
+
+  getQualityLabel(): string | undefined {
+    return this.qualityLabelVal;
+  }
+
+  setHdrInfo(isHdr: boolean, colorTransfer?: string): void {
+    this.isHdrVal = isHdr;
+    this.colorTransferVal = colorTransfer;
+  }
+
+  getIsHdr(): boolean {
+    return this.isHdrVal;
+  }
+
+  getColorTransfer(): string | undefined {
+    return this.colorTransferVal;
   }
 }

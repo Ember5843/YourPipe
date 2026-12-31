@@ -751,6 +751,8 @@ export class YouTubePlayService {
       audioTrackType: stream.audioTrackType,
       isDrc: stream.isDrc,
       isAutoDubbed: stream.isAutoDubbed,
+      isHdr: stream.isHdr,
+      colorTransfer: stream.colorTransfer,
       // DASH SegmentBase (用于生成 MPD)
       initRangeStart: stream.initRange?.start,
       initRangeEnd: stream.initRange?.end,

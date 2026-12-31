@@ -159,6 +159,12 @@ export interface StreamingData {
   serverAbrStreamingUrl?: string;
 }
 
+export interface ColorInfo {
+  primaries?: string;
+  transferCharacteristics?: string;
+  matrixCoefficients?: string;
+}
+
 export interface Format {
   itag?: number;
   url?: string;
@@ -195,6 +201,8 @@ export interface Format {
   targetDurationSec?: number | string;
   /** DRM family identifiers; non-empty means DRM-protected and unplayable directly. */
   drmFamilies?: string[];
+  /** Authoritative colour metadata from YouTube (HDR detection). */
+  colorInfo?: ColorInfo;
 }
 
 export interface AudioTrackInfo {

@@ -4751,6 +4751,14 @@
         {
             "name": "yt_appearance_cover_ambient_glow",
             "value": "Фоновое свечение обложки"
+        },
+        {
+            "name": "yt_setting_prefer_hdr",
+            "value": "Предпочитать HDR"
+        },
+        {
+            "name": "yt_setting_prefer_hdr_subtitle",
+            "value": "Предпочитать HDR-потоки, если доступны. Больше трафика и нагрузка на CPU."
         }
     ]
 }

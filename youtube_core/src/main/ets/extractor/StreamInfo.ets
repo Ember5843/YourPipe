@@ -42,6 +42,10 @@ export interface StreamInfo {
   height: number | undefined;
   /** SABR bootstrap attached to SABR streams (PipePipe deliveryMethodInfo). */
   sabrInfo?: YoutubeSabrInfo;
+  /** True when the stream carries HDR (PQ/HLG) video. */
+  isHdr?: boolean;
+  /** Colour transfer characteristic from YouTube colorInfo (e.g. SMPTEST2084). */
+  colorTransfer?: string;
 }
 
 /**
@@ -76,6 +80,8 @@ export function equalStats(a: StreamInfo, b: StreamInfo): boolean {
   if (a.audioTrackId !== b.audioTrackId) return false;
   // 区分 DRC 与非 DRC 音轨，避免非 DRC 轨被 DRC 吞掉
   if (!!a.isDrc !== !!b.isDrc) return false;
+  // SDR 与 HDR 可能共享分辨率/编码，不能互相去重吞掉
+  if (!!a.isHdr !== !!b.isHdr) return false;
   return true;
 }
 

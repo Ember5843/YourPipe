@@ -325,6 +325,8 @@ export class PlaybackConfig {
   @Track audioNormalizeEnabled: boolean = false;
   /** MPV 原生音画延迟（毫秒，范围 -1000..1000） */
   @Track audioDelayMs: number = 0;
+  /** 同分辨率下优先选择 HDR 流（默认关闭，避免移动端软解额外功耗） */
+  @Track preferHdr: boolean = false;
 
   constructor() {}
 
@@ -366,6 +368,7 @@ export class PlaybackConfig {
     this.systemAiCaptionSource = 'en';
     this.audioNormalizeEnabled = false;
     this.audioDelayMs = 0;
+    this.preferHdr = false;
   }
 
   /**
@@ -515,6 +518,7 @@ export class PlaybackConfig {
     cfg.audioNormalizeEnabled = PreferencesStore.getString('cfg_pb_audioNormalizeEnabled', 'false') === 'true';
     const audioDelayRaw = Number(PreferencesStore.getString('cfg_pb_audioDelayMs', '0'));
     cfg.audioDelayMs = clampAudioDelayMs(audioDelayRaw);
+    cfg.preferHdr = PreferencesStore.getString('cfg_pb_preferHdr', 'false') === 'true';
 
     logger.info(`Loaded PlaybackConfig: ${JSON.stringify(cfg)}`);
     return cfg;
@@ -559,6 +563,7 @@ export class PlaybackConfig {
     PreferencesStore.setString('cfg_pb_systemAiCaptionSource', cfg.systemAiCaptionSource);
     PreferencesStore.setString('cfg_pb_audioNormalizeEnabled', cfg.audioNormalizeEnabled ? 'true' : 'false');
     PreferencesStore.setString('cfg_pb_audioDelayMs', String(clampAudioDelayMs(cfg.audioDelayMs)));
+    PreferencesStore.setString('cfg_pb_preferHdr', cfg.preferHdr ? 'true' : 'false');
 
     logger.info('Saved PlaybackConfig');
   }

@@ -22,6 +22,8 @@ export interface PlaybackPreferencesSnapshot {
   audioNormalizeEnabled: boolean;
   /** MPV 原生音画延迟（毫秒，范围 -1000..1000）。 */
   audioDelayMs: number;
+  /** 同分辨率下优先选择 HDR 流（默认 false，避免移动端软解额外功耗）。 */
+  preferHdr: boolean;
 }
 
 export type PlaybackPreferencesProvider = () => PlaybackPreferencesSnapshot;
@@ -33,6 +35,7 @@ const DEFAULT_SNAPSHOT: PlaybackPreferencesSnapshot = {
   subtitleOffsetMs: 0,
   audioNormalizeEnabled: false,
   audioDelayMs: 0,
+  preferHdr: false,
 };
 
 export class PlaybackPreferences {
