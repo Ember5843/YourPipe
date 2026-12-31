@@ -164,23 +164,31 @@ export class PlayerStateRelay {
       if (state.isReady) {
         sm.transition(PlayerState.READY);
         if (state.isBuffering) {
-          sm.forceTransition(PlayerState.BUFFERING);
+          sm.transition(PlayerState.BUFFERING);
         } else if (state.isPlaying) {
           sm.transition(PlayerState.PLAYING);
         }
       }
     }
 
+    // ── 首次就绪 ──
+    // Must run before the buffering/playing edge handlers: a LOADING snapshot
+    // that is already ready+buffering/playing otherwise skips READY and later
+    // needs a [FORCE] jump.
+    if (readyChanged && state.isReady && sm.isOneOf(PlayerState.LOADING)) {
+      sm.transition(PlayerState.READY);
+    }
+
     // ── 进入 BUFFERING ──
     if (bufferingChanged && state.isBuffering &&
       sm.isOneOf(PlayerState.PLAYING, PlayerState.READY, PlayerState.PAUSED)) {
-      sm.forceTransition(PlayerState.BUFFERING);
+      sm.transition(PlayerState.BUFFERING);
     }
 
     // ── 退出 BUFFERING ──
     if (bufferingChanged && !state.isBuffering &&
       sm.isOneOf(PlayerState.BUFFERING)) {
-      sm.forceTransition(state.isPlaying ? PlayerState.PLAYING : PlayerState.PAUSED);
+      sm.transition(state.isPlaying ? PlayerState.PLAYING : PlayerState.PAUSED);
     }
 
     // ── 变为暂停（用户暂停 / 系统中断 / 缓冲结束但未播放）──
@@ -194,11 +202,6 @@ export class PlayerStateRelay {
       sm.isOneOf(PlayerState.READY, PlayerState.PAUSED, PlayerState.BUFFERING,
         PlayerState.COMPLETED)) {
       sm.transition(PlayerState.PLAYING);
-    }
-
-    // ── 首次就绪 ──
-    if (readyChanged && state.isReady && sm.isOneOf(PlayerState.LOADING)) {
-      sm.transition(PlayerState.READY);
     }
 
     // ── 播放结束 ──

@@ -1338,7 +1338,9 @@ export class AvPlayerController {
     this.avSessionManager.destroy();
     this.stateRelay.resetMediaSession();
     if (!this.stateMachine.isOneOf(PlayerState.IDLE)) {
-      this.stateMachine.forceTransition(PlayerState.IDLE);
+      if (!this.stateMachine.transition(PlayerState.IDLE)) {
+        this.stateMachine.forceTransition(PlayerState.IDLE);
+      }
     }
     this.resetPlaybackState();
     this.vm.playerModel = new PlayerModel();
