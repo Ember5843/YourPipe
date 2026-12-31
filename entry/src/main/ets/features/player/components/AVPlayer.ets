@@ -682,6 +682,8 @@ export struct VideoPlayer {
   private pinchStartScale: number = 1;
   /** 实测底部控制条高度（vp，onAreaChange 持续更新；含导航条/全屏内边距），隐藏时也在树上 */
   @State bottomControlBarVpH: number = 0;
+  /** 实测顶部控制条高度（vp，含标题/频道行与上下内边距），用于 Stats HUD 避让 */
+  @State topControlBarVpH: number = 0;
   /** 实测进度条轨道相对播放容器的水平位置与宽度（vp），供 SeekPreviewBubble 1:1 跟随指尖 */
   @State sliderTrackLeftVp: number = 0;
   @State sliderTrackWidthVp: number = 0;
@@ -3970,6 +3972,7 @@ export struct VideoPlayer {
           videoId: this.getOverlayVideoId(),
           posLeftVp: this.statsOverlayLeftVp(),
           posTopVp: this.statsOverlayTopVp(),
+          cardWidthVp: this.statsOverlayWidthVp(),
           onClose: () => {
             this.setStatsOverlayVisible(false);
           }
@@ -4082,11 +4085,21 @@ export struct VideoPlayer {
 
   private statsOverlayTopVp(): number {
     if (this.showControls) {
-      return this.getControlTopPad() + CONTROL_SLOT_SIZE + 4;
+      const measuredTop = this.topControlBarVpH > 0
+        ? this.topControlBarVpH
+        : (this.getControlTopPad() + this.controlBarSlotSize() + CONTROL_VERTICAL_INSET);
+      return measuredTop + 4;
     }
     return this.isFullLandscapeScreen
       ? Math.max(12, this.playerControlAvoidTop + CONTROL_SAFE_GAP)
       : 8;
+  }
+
+  private statsOverlayWidthVp(): number {
+    const maxByContainer = this.containerVpWidth > 0
+      ? Math.max(180, this.containerVpWidth - this.statsOverlayLeftVp() - 12)
+      : 270;
+    return Math.min(270, maxByContainer);
   }
 
   private statsOverlayLeftVp(): number {
@@ -4643,6 +4656,9 @@ export struct VideoPlayer {
       right: this.getControlRightPad(),
       top: this.getControlTopPad(),
       bottom: CONTROL_VERTICAL_INSET
+    })
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      this.topControlBarVpH = Number(newArea.height);
     })
     .translate({ y: this.showControls ? 0 : -12 })
     .animation(this.uiConfig.isAnimation

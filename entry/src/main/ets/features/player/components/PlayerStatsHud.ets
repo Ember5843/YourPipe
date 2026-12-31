@@ -31,6 +31,7 @@ export struct PlayerStatsHud {
   @Prop videoId: string = '';
   @Prop posLeftVp: number = 8;
   @Prop posTopVp: number = 8;
+  @Prop cardWidthVp: number = 270;
   @StorageLink('playbackConfig') playbackConfig: PlaybackConfig = new PlaybackConfig();
   onClose: () => void = () => {};
 
@@ -238,6 +239,8 @@ export struct PlayerStatsHud {
           .borderRadius(12)
           .backgroundColor('#33FFFFFF')
           .accessibilityText($r('app.string.yt_action_copy'))
+          .focusable(true)
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => {
             this.copyDiagnostics();
           })
@@ -252,6 +255,8 @@ export struct PlayerStatsHud {
           .borderRadius(12)
           .backgroundColor('#33FFFFFF')
           .accessibilityText($r('app.string.yt_action_close'))
+          .focusable(true)
+          .hoverEffect(HoverEffect.Highlight)
           .onClick(() => {
             this.onClose();
           })
@@ -333,6 +338,7 @@ export struct PlayerStatsHud {
       .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS)
     }
     .alignItems(HorizontalAlign.Start)
+    .width(this.cardWidthVp)
     .constraintSize({ maxWidth: 270 })
     .padding(10)
     .borderRadius(10)
