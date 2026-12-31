@@ -511,7 +511,7 @@ export struct VideoPlayerPage {
     }
 
     // 进入播放页：不改朝向、不声明横向多窗；仅按当前窗口尺寸 + 是否分屏算布局
-    this.isManualFullscreen = false;
+    this.isManualFullscreen = deviceInfo.deviceType === deviceInfo.DeviceTypes.TYPE_TV;
     this.windowUtil.setPlayerFullscreenImmersive(false);
     this.windowUtil.setPlayerStatusBarStyle(true);
     this.windowUtil.disableLandscapeMultiWindow();

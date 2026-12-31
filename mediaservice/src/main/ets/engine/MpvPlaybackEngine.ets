@@ -103,6 +103,10 @@ export class MpvPlaybackEngine implements PlaybackEngine {
   private static readonly AUDIO_DELAY_MAX_MS: number = 1000;
   /** MediaInfo 快照的节流刷新时间戳（0 = 立即刷新） */
   private lastMediaInfoAtMs: number = 0;
+  /** Last surface binding actually pushed to native (dedupe repeated bindSurface). */
+  private lastBoundSurfaceId: string = '';
+  private lastAppliedSurfaceW: number = 0;
+  private lastAppliedSurfaceH: number = 0;
   /** getMediaInfo 派生字段的缓存快照；见 buildState 的 2s 节流 */
   private mediaSnapshot: MediaInfoSnapshot = {
     mediaTitle: '',
@@ -209,6 +213,11 @@ export class MpvPlaybackEngine implements PlaybackEngine {
       if (this.statsObservationEnabled) {
         ctrl.setStatsObservationEnabled(true);
       }
+      // A brand-new native controller starts with no binding: reset the TS-side
+      // dedupe cache before replaying the cached surface.
+      this.lastBoundSurfaceId = '';
+      this.lastAppliedSurfaceW = 0;
+      this.lastAppliedSurfaceH = 0;
       if (this.surfaceId.length > 0) {
         this.bindSurface(ctrl, this.surfaceId);
       }
@@ -238,6 +247,9 @@ export class MpvPlaybackEngine implements PlaybackEngine {
         Logger.warn(TAG, `dispose failed: ${this.describeError(err)}`);
       }
     }
+    this.lastBoundSurfaceId = '';
+    this.lastAppliedSurfaceW = 0;
+    this.lastAppliedSurfaceH = 0;
     this.resetLocalState(true);
   }
 
@@ -260,6 +272,9 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     this.surfaceId = '';
     this.surfaceWidthPx = 0;
     this.surfaceHeightPx = 0;
+    this.lastBoundSurfaceId = '';
+    this.lastAppliedSurfaceW = 0;
+    this.lastAppliedSurfaceH = 0;
     const ctrl: MpvPlayerController | null = this.controller;
     if (ctrl !== null && !this.destroyed) {
       ctrl.setVideoSurfaceId('');
@@ -273,7 +288,12 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     this.surfaceHeightPx = heightPx;
     const ctrl: MpvPlayerController | null = this.controller;
     if (ctrl === null || this.destroyed) return;
+    if (this.lastAppliedSurfaceW === widthPx && this.lastAppliedSurfaceH === heightPx) {
+      return;
+    }
     ctrl.setVideoSurfaceSize(widthPx, heightPx);
+    this.lastAppliedSurfaceW = widthPx;
+    this.lastAppliedSurfaceH = heightPx;
     Logger.debug(TAG, `resizeSurface: ${widthPx}x${heightPx}px`);
   }
 
@@ -571,6 +591,9 @@ export class MpvPlaybackEngine implements PlaybackEngine {
         Logger.warn(TAG, `stop failed: ${this.describeError(err)}`);
       }
     }
+    this.lastBoundSurfaceId = '';
+    this.lastAppliedSurfaceW = 0;
+    this.lastAppliedSurfaceH = 0;
     // Keep the native controller initialized, but expose an empty media session
     // to the controller/UI. This is intentionally different from destroy().
     this.resetLocalState(false);
@@ -884,13 +907,25 @@ export class MpvPlaybackEngine implements PlaybackEngine {
 
   private bindSurface(ctrl: MpvPlayerController, surfaceId: string): void {
     if (surfaceId.length === 0) return;
-    ctrl.setVideoSurfaceId(surfaceId);
+    let changed = false;
+    if (this.lastBoundSurfaceId !== surfaceId) {
+      ctrl.setVideoSurfaceId(surfaceId);
+      this.lastBoundSurfaceId = surfaceId;
+      changed = true;
+    }
     // 绑定后立即套用已知几何：mpv 的 ohos vo 在 video chain 初始化时需要宽高，
     // 否则报 "Failed to get height and width" 且无画面。typeNode 方案下 onSurfaceCreated
     // 可能早于 onSurfaceChanged，UI 层首次回调时尺寸常为 0，故由引擎用缓存兜底。
     if (this.surfaceWidthPx > 0 && this.surfaceHeightPx > 0) {
-      ctrl.setVideoSurfaceSize(this.surfaceWidthPx, this.surfaceHeightPx);
-      Logger.debug(TAG, `bindSurface: id=${surfaceId.substring(0, 24)} geometry=${this.surfaceWidthPx}x${this.surfaceHeightPx}`);
+      if (this.lastAppliedSurfaceW !== this.surfaceWidthPx || this.lastAppliedSurfaceH !== this.surfaceHeightPx) {
+        ctrl.setVideoSurfaceSize(this.surfaceWidthPx, this.surfaceHeightPx);
+        this.lastAppliedSurfaceW = this.surfaceWidthPx;
+        this.lastAppliedSurfaceH = this.surfaceHeightPx;
+        changed = true;
+      }
+      if (changed) {
+        Logger.debug(TAG, `bindSurface: id=${surfaceId.substring(0, 24)} geometry=${this.surfaceWidthPx}x${this.surfaceHeightPx}`);
+      }
     } else {
       Logger.warn(TAG, `bindSurface: id=${surfaceId.substring(0, 24)} but no known geometry yet`);
     }
@@ -1078,6 +1113,7 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     if (this.destroyed) return;
 
     const wasReady: boolean = this.isReady;
+    const wasBuffered: boolean = this.isBuffered;
     const buffering: boolean = (status & MediaStatus.Buffering) !== 0 || (status & MediaStatus.Stalled) !== 0;
     const seeking: boolean = (status & MediaStatus.Seeking) !== 0;
     const ended: boolean = this.acceptsNativeTimeline && (status & MediaStatus.End) !== 0;
@@ -1093,6 +1129,13 @@ export class MpvPlaybackEngine implements PlaybackEngine {
     this.isBuffered = buffered;
     this.isBuffering = buffering || loading || this.preparing;
     this.isEnded = ended;
+
+    // A quality switch reloads the file but often keeps the same audio track,
+    // so mpv may not re-emit audio-params/*. Drop the short info throttle so
+    // the freshly loaded file refreshes MediaInfo as soon as it becomes ready.
+    if ((!wasReady && this.isReady) || (!wasBuffered && this.isBuffered)) {
+      this.lastMediaInfoAtMs = 0;
+    }
 
     if (seeking) {
       this.isSeeking = true;

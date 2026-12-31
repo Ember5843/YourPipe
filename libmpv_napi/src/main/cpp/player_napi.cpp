@@ -217,6 +217,9 @@ struct PlayerContext {
     atomic<double> lastEstimatedVfFps {0.0};
     int32_t surfaceWidth = 0;
     int32_t surfaceHeight = 0;
+    /** Last ohos-surface-size pushed to MPV (commandThread-owned). */
+    int32_t appliedSurfaceWidth = 0;
+    int32_t appliedSurfaceHeight = 0;
     napi_threadsafe_function tsfn = nullptr;
     atomic_bool released {false};
     /** Native-side throttle for time-pos events (type 1); 0 = push immediately. */
@@ -229,6 +232,8 @@ struct PlayerContext {
     /** On-demand observation for high-frequency Stats-for-Nerds properties. */
     atomic_bool statsObserveEnabled {false};
     atomic_bool statsObservedInMpv {false};
+    /** Throttle for the time-pos stats probe while estimated-frame-number is still 0. */
+    atomic_int64_t lastInfoProbeMs {0};
     /** Properties set before mpv_initialize (e.g. while waiting for surface); applied on EnsureMpv(). */
     mutex pendingPropsMutex;
     vector<pair<string, string>> pendingProperties;
@@ -357,6 +362,7 @@ void ResetObservedPlaybackState(PlayerContext& ctx)
     ctx.lastAvSyncSec.store(0.0);
     ctx.hasAvSync.store(false);
     ctx.lastEstimatedVfFps.store(0.0);
+    ctx.lastInfoProbeMs.store(0);
     ctx.lastTimePosPushMs.store(0);
     ctx.lastPushedStatus.store(-1);
     ctx.lastPushedState.store(-1);
@@ -499,18 +505,24 @@ constexpr uint64_t kEstVfFpsReplyId = 914;
 constexpr uint64_t kCacheSpeedReplyId = 915;
 constexpr uint64_t kInfoPropReplyBase = 1000;
 
+constexpr const char* kInfoStringProps[] = {
+    "video-codec", "video-format", "width", "height", "container-fps", "video-bitrate",
+    "video-params/pixelformat", "video-params/colormatrix", "video-params/primaries",
+    "video-params/gamma", "video-params/rotate", "hwdec-current", "vid",
+    "audio-codec-name", "audio-codec", "audio-bitrate", "audio-params/channel-count",
+    "audio-params/samplerate", "audio-params/format", "audio-params/hr-channels", "aid",
+    "file-format", "media-title", "track-list/count", "file-size",
+    "af", "volume"
+};
+
 bool IsCachedInfoProp(const string& name)
 {
-    static const unordered_set<string> kInfoProps = {
-        "video-codec", "video-format", "width", "height", "container-fps", "video-bitrate",
-        "video-params/pixelformat", "video-params/colormatrix", "video-params/primaries",
-        "video-params/gamma", "video-params/rotate", "hwdec-current", "vid",
-        "audio-codec-name", "audio-codec", "audio-bitrate", "audio-params/channel-count",
-        "audio-params/samplerate", "audio-params/format", "audio-params/hr-channels", "aid",
-        "file-format", "media-title", "track-list/count", "file-size",
-        "af", "volume"
-    };
-    return kInfoProps.find(name) != kInfoProps.end();
+    for (const char* prop : kInfoStringProps) {
+        if (name == prop) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void ApplyStatsObservation(PlayerContext& ctx, bool enable)
@@ -651,6 +663,73 @@ void HandleObservedProperty(PlayerContext& ctx, mpv_event_property* property, ui
     UpdateStatusFromObservedProperties(ctx);
 }
 
+/**
+ * Command-thread-only active re-read of the observed info properties.
+ *
+ * mpv only emits PROPERTY_CHANGE on value edges. After a quality switch the
+ * audio track often stays identical, so audio-params/* never re-emits even
+ * though ResetObservedPlaybackState cleared the cache at START_FILE. Re-read
+ * the values once the new file is loaded/restarted (never on the UI thread).
+ */
+void RefreshObservedInfoProps(PlayerContext& ctx, uint64_t epoch)
+{
+    if (ctx.released.load() || ctx.mediaEpoch.load() != epoch || !ctx.mpv || !ctx.initialized) {
+        return;
+    }
+    auto& mpvApi = Mpv();
+    if (!mpvApi.get_property_string) {
+        return;
+    }
+    for (const char* prop : kInfoStringProps) {
+        char* raw = mpvApi.get_property_string(ctx.mpv, prop);
+        if (!raw) {
+            continue;
+        }
+        {
+            const scoped_lock lock(ctx.cachedPropsMutex);
+            ctx.cachedProps[prop] = raw;
+        }
+        mpvApi.free(raw);
+    }
+    if (!ctx.statsObserveEnabled.load()) {
+        return;
+    }
+    const auto readInt = [&](const char* prop, atomic_int64_t& target) {
+        char* raw = mpvApi.get_property_string(ctx.mpv, prop);
+        if (!raw) {
+            return;
+        }
+        char* end = nullptr;
+        const long long value = strtoll(raw, &end, 10);
+        if (end != raw) {
+            target.store(value);
+        }
+        mpvApi.free(raw);
+    };
+    readInt("estimated-frame-number", ctx.estimatedFrameNumber);
+    readInt("frame-drop-count", ctx.frameDropCount);
+    readInt("decoder-frame-drop-count", ctx.decoderFrameDropCount);
+    char* vfRaw = mpvApi.get_property_string(ctx.mpv, "estimated-vf-fps");
+    if (vfRaw) {
+        const double val = strtod(vfRaw, nullptr);
+        ctx.lastEstimatedVfFps.store(std::isfinite(val) && val > 0.0 ? val : 0.0);
+        mpvApi.free(vfRaw);
+    }
+    string containerFps;
+    {
+        const scoped_lock lock(ctx.cachedPropsMutex);
+        auto it = ctx.cachedProps.find("container-fps");
+        if (it != ctx.cachedProps.end()) {
+            containerFps = it->second;
+        }
+    }
+    OH_LOG_Print(LOG_APP, LOG_DEBUG, 0xFF00, "mpv-stats",
+                 "refresh epoch=%{public}llu estFrame=%{public}lld container-fps=%{public}s vf-fps=%{public}.3f",
+                 static_cast<unsigned long long>(epoch),
+                 static_cast<long long>(ctx.estimatedFrameNumber.load()),
+                 containerFps.c_str(), ctx.lastEstimatedVfFps.load());
+}
+
 void ObservePlaybackProperties(PlayerContext& ctx)
 {
     if (!ctx.mpv || !Mpv().observe_property) {
@@ -694,15 +773,6 @@ void ObservePlaybackProperties(PlayerContext& ctx)
 
     // Observe media info & live stats asynchronously so GetMediaInfo()/GetProperty()
     // read from cachedProps without blocking the UI thread on mpv_get_property_string.
-    constexpr const char* kInfoStringProps[] = {
-        "video-codec", "video-format", "width", "height", "container-fps", "video-bitrate",
-        "video-params/pixelformat", "video-params/colormatrix", "video-params/primaries",
-        "video-params/gamma", "video-params/rotate", "hwdec-current", "vid",
-        "audio-codec-name", "audio-codec", "audio-bitrate", "audio-params/channel-count",
-        "audio-params/samplerate", "audio-params/format", "audio-params/hr-channels", "aid",
-        "file-format", "media-title", "track-list/count", "file-size",
-        "af", "volume"
-    };
     uint64_t infoReplyId = kInfoPropReplyBase;
     for (const char* propName : kInfoStringProps) {
         LogMpvError(propName, Mpv().observe_property(ctx.mpv, infoReplyId++, propName, MPV_FORMAT_STRING));
@@ -768,6 +838,10 @@ void StartEventLoop(PlayerContext& ctx)
             } else if (event->event_id == MPV_EVENT_FILE_LOADED) {
                 SetMediaStatus(ctx, kStatusLoaded | kStatusPrepared, "file-loaded");
                 PushStatusEvent(ctx, true);
+                const uint64_t epoch = ctx.mediaEpoch.load();
+                PostCommand(ctx, [epoch](PlayerContext& workerCtx) {
+                    RefreshObservedInfoProps(workerCtx, epoch);
+                });
             } else if (event->event_id == MPV_EVENT_SEEK) {
                 int32_t status = ctx.mediaStatus.load();
                 status |= kStatusSeeking | kStatusBuffering | kStatusStalled;
@@ -780,6 +854,10 @@ void StartEventLoop(PlayerContext& ctx)
             } else if (event->event_id == MPV_EVENT_PLAYBACK_RESTART) {
                 SetMediaStatus(ctx, kStatusLoaded | kStatusPrepared | kStatusBuffered, "playback-restart");
                 PushStatusEvent(ctx, true);
+                const uint64_t epoch = ctx.mediaEpoch.load();
+                PostCommand(ctx, [epoch](PlayerContext& workerCtx) {
+                    RefreshObservedInfoProps(workerCtx, epoch);
+                });
             } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->data) {
                 auto* prop = static_cast<mpv_event_property*>(event->data);
                 if (event->reply_userdata == kFrameDropReplyId) {
@@ -847,6 +925,21 @@ void StartEventLoop(PlayerContext& ctx)
                 HandleObservedProperty(ctx, prop, event->reply_userdata, &shouldPushCacheRanges);
                 if (prop->name && std::strcmp(prop->name, "time-pos") == 0) {
                     PushEvent(ctx, 1, ctx.lastPositionMs.load());
+                    // PLAYBACK_RESTART can precede the first decoded frame, so the
+                    // initial estimated-frame-number read is sometimes unavailable.
+                    // Retry (throttled) while the stats UI still has no total.
+                    if (ctx.statsObserveEnabled.load() && ctx.estimatedFrameNumber.load() == 0) {
+                        const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch()).count();
+                        const int64_t last = ctx.lastInfoProbeMs.load();
+                        if (now - last >= 1000) {
+                            ctx.lastInfoProbeMs.store(now);
+                            const uint64_t epoch = ctx.mediaEpoch.load();
+                            PostCommand(ctx, [epoch](PlayerContext& workerCtx) {
+                                RefreshObservedInfoProps(workerCtx, epoch);
+                            });
+                        }
+                    }
                 } else if (prop->name && std::strcmp(prop->name, "duration") == 0) {
                     PushEvent(ctx, 3, ctx.lastDurationMs.load());
                 } else if (prop->name && std::strcmp(prop->name, "demuxer-cache-state") == 0) {
@@ -1003,6 +1096,9 @@ void ApplySurfaceSizeWithDims(PlayerContext& ctx, int32_t width, int32_t height,
     if (!ctx.mpv || width <= 0 || height <= 0) {
         return;
     }
+    if (ctx.appliedSurfaceWidth == width && ctx.appliedSurfaceHeight == height) {
+        return;
+    }
     char buf[32];
     snprintf(buf, sizeof(buf), "%dx%d", width, height);
     if (ctx.initialized) {
@@ -1018,6 +1114,8 @@ void ApplySurfaceSizeWithDims(PlayerContext& ctx, int32_t width, int32_t height,
     OH_LOG_Print(LOG_APP, LOG_INFO, 0xFF00, "mpv",
                  "ApplySurfaceSize: %{public}dx%{public}d -> %{public}s (sync=%{public}d)",
                  width, height, buf, sync ? 1 : 0);
+    ctx.appliedSurfaceWidth = width;
+    ctx.appliedSurfaceHeight = height;
 }
 
 void ApplySurfaceSize(PlayerContext& ctx)
@@ -1239,6 +1337,8 @@ void DestroyMpv(PlayerContext& ctx)
     ctx.pendingLoad = false;
     ctx.mediaUrl.clear();
     ctx.appliedSurfaceId.clear();
+    ctx.appliedSurfaceWidth = 0;
+    ctx.appliedSurfaceHeight = 0;
     ctx.appliedVidSetting = "auto";
     ctx.surfaceDetachedVid = false;
     ctx.commandLoopRunning = false;
@@ -1344,6 +1444,8 @@ void LoadMedia(PlayerContext& ctx, const string& rawUrl, int64_t startPositionMs
             }
             RunMpvCommandSync(workerCtx, {"stop"}, "stop");
             workerCtx.appliedSurfaceId.clear();
+            workerCtx.appliedSurfaceWidth = 0;
+            workerCtx.appliedSurfaceHeight = 0;
         });
         return;
     }
@@ -1377,7 +1479,8 @@ void LoadMedia(PlayerContext& ctx, const string& rawUrl, int64_t startPositionMs
         if (workerCtx.appliedSurfaceId != targetSurfaceId) {
             ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
         }
-        if (targetW > 0 && targetH > 0) {
+        if (targetW > 0 && targetH > 0
+            && (workerCtx.appliedSurfaceWidth != targetW || workerCtx.appliedSurfaceHeight != targetH)) {
             ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
         }
         if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
@@ -1536,7 +1639,9 @@ napi_value SetVideoSurfaceSize(napi_env env, napi_callback_info info)
                         || !workerCtx.hasActiveMedia.load()) {
                         return;
                     }
-                    ApplySurfaceSizeWithDims(workerCtx, width, height, false);
+                    if (workerCtx.appliedSurfaceWidth != width || workerCtx.appliedSurfaceHeight != height) {
+                        ApplySurfaceSizeWithDims(workerCtx, width, height, false);
+                    }
                 });
             }
         }
@@ -1580,6 +1685,8 @@ napi_value SetVideoSurfaceId(napi_env env, napi_callback_info info)
                             workerCtx.surfaceDetachedVid = true;
                         }
                         workerCtx.appliedSurfaceId.clear();
+                        workerCtx.appliedSurfaceWidth = 0;
+                        workerCtx.appliedSurfaceHeight = 0;
                     }
                     {
                         const scoped_lock lock(detachFence->m);
@@ -1615,7 +1722,8 @@ napi_value SetVideoSurfaceId(napi_env env, napi_callback_info info)
                         return;
                     }
                     ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
-                    if (targetW > 0 && targetH > 0) {
+                    if (targetW > 0 && targetH > 0
+                        && (workerCtx.appliedSurfaceWidth != targetW || workerCtx.appliedSurfaceHeight != targetH)) {
                         ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
                     }
                     if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
@@ -1649,7 +1757,8 @@ napi_value SetVideoSurfaceId(napi_env env, napi_callback_info info)
             if (workerCtx.appliedSurfaceId != targetSurfaceId) {
                 ApplyWindowOptionWithSurface(workerCtx, targetSurfaceId, true);
             }
-            if (targetW > 0 && targetH > 0) {
+            if (targetW > 0 && targetH > 0
+                && (workerCtx.appliedSurfaceWidth != targetW || workerCtx.appliedSurfaceHeight != targetH)) {
                 ApplySurfaceSizeWithDims(workerCtx, targetW, targetH, true);
             }
             if (workerCtx.surfaceDetachedVid || workerCtx.appliedVidSetting != desiredVid) {
@@ -1759,6 +1868,8 @@ napi_value Stop(napi_env env, napi_callback_info info)
             // surface detach fence returns or LoadMedia binds a new surface.
             RunMpvCommandSync(workerCtx, {"stop"}, "stop");
             workerCtx.appliedSurfaceId.clear();
+            workerCtx.appliedSurfaceWidth = 0;
+            workerCtx.appliedSurfaceHeight = 0;
         });
     });
     return Undefined(env);

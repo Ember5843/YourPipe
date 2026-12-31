@@ -251,6 +251,8 @@ export struct VideoPlayer {
   @Link vm: PlayerUiViewModel;
   private lastController?: AvPlayerController;
   @State hasStreams: boolean = false;
+  /** Reactive mirror of controller.getMergedVideoList().length for top-tool visibility. */
+  @State qualityListSize: number = 0;
   @State hasError: boolean = false;
   @State playbackStarted: boolean = false;
   @State isWaitingForDualBuffer: boolean = false;
@@ -272,16 +274,42 @@ export struct VideoPlayer {
 
   // 由 KeepScreenOnStateListener 调用，集中管理屏幕常亮策略。
   public _onKeepScreenStateChanged(to: PlayerState): void {
-    const shouldKeepOn: boolean = to === PlayerState.PLAYING
+    const switching: boolean = this.vm.isSourceSwitching;
+    const shouldKeepOn: boolean = switching
+      || to === PlayerState.PLAYING
       || to === PlayerState.BUFFERING
-      || to === PlayerState.READY;
-    this.envService.setKeepScreenOn(shouldKeepOn);
+      || to === PlayerState.READY
+      || to === PlayerState.LOADING;
+    this.requestKeepScreenOn(shouldKeepOn);
+    if (switching) {
+      // 切清晰度/音轨期间保持当前控制栏状态，不强弹控制栏。
+      return;
+    }
     if (to === PlayerState.PLAYING || to === PlayerState.BUFFERING) {
       this.scheduleHideControls();
     } else {
       this.clearHideTimer();
       this.showControls = true;
     }
+  }
+
+  /** Debounce the screen-off edge while play/switch transitions settle. */
+  private requestKeepScreenOn(keepOn: boolean): void {
+    if (keepOn) {
+      if (this.keepScreenOffTimerId >= 0) {
+        clearTimeout(this.keepScreenOffTimerId);
+        this.keepScreenOffTimerId = -1;
+      }
+      this.envService.setKeepScreenOn(true);
+      return;
+    }
+    if (this.keepScreenOffTimerId >= 0) {
+      return;
+    }
+    this.keepScreenOffTimerId = setTimeout(() => {
+      this.keepScreenOffTimerId = -1;
+      this.envService.setKeepScreenOn(false);
+    }, 300);
   }
 
   private progressListener = (currentTime: number, durationTime: number) => {
@@ -534,8 +562,12 @@ export struct VideoPlayer {
     // timing gap where the state-machine transition happened before this page
     // registered its listener. Buffering must keep the display awake even when
     // the native player temporarily reports isPlaying=false.
-    this.envService.setKeepScreenOn(state.isPlaying || state.isBuffering
+    this.requestKeepScreenOn(this.vm.isSourceSwitching || state.isPlaying || state.isBuffering
       || state.engineState === 'buffering');
+    const qualityListSize = this.controller ? this.controller.getMergedVideoList().length : 0;
+    if (qualityListSize !== this.qualityListSize) {
+      this.qualityListSize = qualityListSize;
+    }
     if (!this.playbackStarted && state.isReady && state.isPlaying && !state.isBuffering) {
       this.playbackStarted = true;
       Logger.info(TAG, 'Playback started; startup cover dismissed');
@@ -648,6 +680,8 @@ export struct VideoPlayer {
   // UI auto-hide
   @State @Watch('onShowControlsChange') showControls: boolean = true;
   private controlsHideTimerId: number = -1;
+  /** Delayed screen-off request: quality switches briefly report non-playing states. */
+  private keepScreenOffTimerId: number = -1;
 
   private onShowControlsChange(): void {
     if (this.showControls) {
@@ -748,6 +782,7 @@ export struct VideoPlayer {
     // Source submission is owned exclusively by PlayerSession.play() ->
     // controller.updateVideoSource(). This watcher only mirrors UI state.
     this.hasStreams = !!(this.curSource.streams && this.curSource.streams.length > 0);
+    this.qualityListSize = this.controller ? this.controller.getMergedVideoList().length : 0;
     this.publishHasStreams();
     this.playbackStarted = false;
     const nextVideoId = this.curSource.videoId || '';
@@ -955,7 +990,7 @@ export struct VideoPlayer {
     // 屏幕常亮：跟随播放状态机驱动
     this.controller.addStateListener(this.keepScreenListener);
     // 立即按当前 vm 状态同步一次（避免错过初始 PLAYING / 引擎已就绪）
-    this.envService.setKeepScreenOn(this.vm.isPlaying || this.vm.isBuffering);
+    this.requestKeepScreenOn(this.vm.isPlaying || this.vm.isBuffering || this.vm.isSourceSwitching);
     // 立即同步一次 PiP 播放/暂停按钮状态（页面恢复/复用时按钮即时对齐）
     PiPManager.getInstance().updatePlayPauseStatus(this.vm.isPlaying);
 
@@ -2883,7 +2918,7 @@ export struct VideoPlayer {
     if (this.hasMultipleAudioTracks()) {
       count++;
     }
-    if (!this.isLocalMode && this.controller.getMergedVideoList().length > 0
+    if (!this.isLocalMode && this.qualityListSize > 0
       && (!this.curSource.isLive || this.vm.playerModel.liveQualityReady)) {
       count++;
     }
@@ -4169,7 +4204,7 @@ export struct VideoPlayer {
             this.toggleCurrentChannelWhitelist();
           })
       }
-      if (!this.isLocalMode && this.controller.getMergedVideoList().length > 0
+      if (!this.isLocalMode && this.qualityListSize > 0
       && (!this.curSource.isLive || this.vm.playerModel.liveQualityReady)) {
         MenuItem({
           symbolStartIcon: this.menuSymbol($r('sys.symbol.resolution_video')),
@@ -4393,7 +4428,7 @@ export struct VideoPlayer {
           .bindMenu(this.AudioMenu(), this.buildTopRightMenuOptions())
       }
 
-      if (!this.isLocalMode && this.controller.getMergedVideoList().length > 0
+      if (!this.isLocalMode && this.qualityListSize > 0
       && (!this.curSource.isLive || this.vm.playerModel.liveQualityReady)) {
         Stack({ alignContent: Alignment.Center }) {
           SymbolGlyph($r('sys.symbol.resolution_video'))
@@ -4897,6 +4932,10 @@ export struct VideoPlayer {
     SponsorBlockSkipper.getInstance().unsubscribeSegments(this.sponsorSegmentsListener);
     PlayerSession.getInstance().unsubscribePlaybackExtras(this.playbackExtrasListener);
     this.clearJumpAheadPill();
+    if (this.keepScreenOffTimerId >= 0) {
+      clearTimeout(this.keepScreenOffTimerId);
+      this.keepScreenOffTimerId = -1;
+    }
     if (this.skipNoticeTimerId >= 0) {
       clearTimeout(this.skipNoticeTimerId);
       this.skipNoticeTimerId = -1;
